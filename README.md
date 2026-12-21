@@ -40,7 +40,7 @@ gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
 
 ### 🎨 PySide6 桌面 UI 样板（独立界面，未接入评估功能）
 
-`ui_sample.py` 是按蓝白简约风制作的 PySide6 界面样板（见 AGENTS/PRD.md F-008）：左上角切换「文本输入 / 上传文件」，左下角齿轮打开设置弹窗（模型选择、API 接入/删除为内存演示）。**未接入 `core/` 评估逻辑**，不改动现有 Web 版与启动器。
+`ui_sample.py` 是按蓝白简约风制作的 PySide6 界面样板（见 AGENTS/PRD.md F-008）：左上角切换「文本输入 / 上传文件」，左下角齿轮在当前窗口内切换为设置页（不弹独立窗口，模型选择、API 接入/删除为内存演示，可返回评估）。**未接入 `core/` 评估逻辑**，不改动现有 Web 版与启动器。
 
 ```bash
 pip install -r requirements-ui.txt
@@ -119,7 +119,7 @@ llm_doc_evaluator/
 ├── tests/
 │   ├── test_core.py          # 核心单元测试（12 项）
 │   ├── test_launcher.py      # 启动器产物检查（3 项）
-│   └── test_ui_sample.py     # UI 样板界面测试（5 项，缺 PySide6 时跳过）
+│   └── test_ui_sample.py     # UI 样板界面测试（7 项，缺 PySide6 时跳过）
 ├── sample/                   # 示例文档
 └── docs/
     ├── 实验报告.docx          # 实验报告（提交物）
@@ -144,7 +144,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 20 项单元测试（`test_core` 12 项 + `test_launcher` 3 项 + `test_ui_sample` 5 项），覆盖文档解析、编码兼容、评分区间、权重校验、优劣文档区分、报告生成、启动器 exe 体积与委托调用约定，以及 UI 样板的模式切换、输入状态、文件展示和设置弹窗演示。未安装 PySide6 时 UI 测试自动跳过。
+当前包含 22 项单元测试（`test_core` 12 项 + `test_launcher` 3 项 + `test_ui_sample` 7 项），覆盖文档解析、编码兼容、评分区间、权重校验、优劣文档区分、报告生成、启动器 exe 体积与委托调用约定，以及 UI 样板的模式切换、输入状态、文件展示和内嵌设置页演示。未安装 PySide6 时 UI 测试自动跳过。
 
 ---
 

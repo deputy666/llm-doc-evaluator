@@ -32,11 +32,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QDialog,
     QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -144,6 +142,9 @@ def draw_icon(painter: QPainter, kind: str, rect: QRectF, color: str) -> None:
     elif kind == "plus":
         painter.drawLine(QPointF(12, 5), QPointF(12, 19))
         painter.drawLine(QPointF(5, 12), QPointF(19, 12))
+    elif kind == "arrow-left":
+        painter.drawLine(QPointF(19, 12), QPointF(5, 12))
+        painter.drawPolyline(QPolygonF([QPointF(11, 6), QPointF(5, 12), QPointF(11, 18)]))
     elif kind == "chevron":
         painter.drawPolyline(QPolygonF([QPointF(9, 5.5), QPointF(15.5, 12), QPointF(9, 18.5)]))
     elif kind == "chevron-down":
@@ -320,9 +321,15 @@ class SettingsButton(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._hover = False
+        self._active = False
         self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("设置：大模型与 API 接入")
+
+    def set_active(self, active: bool) -> None:
+        if active != self._active:
+            self._active = active
+            self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hover = True
@@ -340,23 +347,33 @@ class SettingsButton(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(0, 0, self.width(), self.height())
-        if self._hover:
+        if self._active:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#EAF2FF"))
+            painter.drawRoundedRect(rect, 12, 12)
+        elif self._hover:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#F1F6FD"))
             painter.drawRoundedRect(rect, 12, 12)
-        color = PRIMARY if self._hover else ICON_IDLE
+        highlighted = self._active or self._hover
+        color = PRIMARY if highlighted else ICON_IDLE
         draw_icon(painter, "gear", QRectF(12, (self.height() - 20) / 2, 20, 20), color)
         font = QFont("Microsoft YaHei UI")
         font.setPixelSize(14)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
-        painter.setPen(QColor(PRIMARY if self._hover else "#475569"))
+        painter.setPen(QColor(PRIMARY if highlighted else "#475569"))
         painter.drawText(
             QRectF(44, 0, self.width() - 70, self.height()),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
             "设置",
         )
-        draw_icon(painter, "chevron", QRectF(self.width() - 28, (self.height() - 14) / 2, 14, 14), "#94A3B8")
+        draw_icon(
+            painter,
+            "chevron",
+            QRectF(self.width() - 28, (self.height() - 14) / 2, 14, 14),
+            PRIMARY if self._active else "#94A3B8",
+        )
 
 
 class StyledComboBox(QComboBox):
@@ -624,43 +641,48 @@ class ApiRow(QFrame):
         row.addWidget(self.delete_btn)
 
 
-class SettingsDialog(QDialog):
+class SettingsPage(QWidget):
+    """内嵌设置页：在当前窗口主区域直接显示，不弹出独立窗口。"""
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setObjectName("settingsDialog")
-        self.setWindowTitle("设置 · 文档评估系统")
-        self.setModal(False)
-        self.setFixedSize(600, 660)
-
+        self.setObjectName("settingsPage")
         self.api_rows: list[ApiRow] = []
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 20)
-        root.setSpacing(0)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(20)
 
-        title = QLabel("设置")
-        title.setObjectName("dialogTitle")
-        subtitle = QLabel("管理默认评估模型与 API 接入，所有改动仅用于界面演示，不联网、不保存真实凭据。")
-        subtitle.setObjectName("mutedLabel")
-        subtitle.setWordWrap(True)
-        root.addWidget(title)
-        root.addSpacing(4)
-        root.addWidget(subtitle)
-        root.addSpacing(20)
+        # 左卡片：默认模型 + 已接入 API 列表
+        left = QFrame()
+        left.setObjectName("card")
+        add_shadow(left)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(24, 22, 24, 22)
+        ll.setSpacing(0)
 
-        # 默认评估模型
         section = QLabel("默认评估模型")
         section.setObjectName("sectionTitle")
-        root.addWidget(section)
-        root.addSpacing(8)
+        ll.addWidget(section)
+        ll.addSpacing(4)
+        model_sub = QLabel("选择点击「开始评估」时默认使用的引擎；本地引擎无需联网。")
+        model_sub.setObjectName("mutedLabel")
+        model_sub.setWordWrap(True)
+        ll.addWidget(model_sub)
+        ll.addSpacing(10)
         self.model_combo = StyledComboBox()
         self.model_combo.addItems(MODELS)
-        self.model_combo.setFixedHeight(40)
+        self.model_combo.setFixedHeight(42)
         self.model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        root.addWidget(self.model_combo)
-        root.addSpacing(20)
+        ll.addWidget(self.model_combo)
+        ll.addSpacing(20)
 
-        # 已接入 API
+        divider = QFrame()
+        divider.setObjectName("divider")
+        divider.setFixedHeight(1)
+        ll.addWidget(divider)
+        ll.addSpacing(18)
+
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         api_title = QLabel("已接入 API")
@@ -670,14 +692,16 @@ class SettingsDialog(QDialog):
         header.addWidget(api_title)
         header.addWidget(self.api_count_label)
         header.addStretch(1)
-        root.addLayout(header)
-        root.addSpacing(8)
+        header_hint = QLabel("仅内存演示")
+        header_hint.setObjectName("mutedLabel")
+        header.addWidget(header_hint)
+        ll.addLayout(header)
+        ll.addSpacing(10)
 
         scroll = QScrollArea()
         scroll.setObjectName("apiScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setFixedHeight(138)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         container = QWidget()
         container.setObjectName("apiListContainer")
@@ -687,82 +711,118 @@ class SettingsDialog(QDialog):
         self.api_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.api_scroll = scroll
         scroll.setWidget(container)
-        root.addWidget(scroll)
-        root.addSpacing(16)
+        ll.addWidget(scroll, 1)
+        ll.addSpacing(12)
 
-        # 新增 API 表单
+        footer_hint = QLabel("新增与移除仅在当前界面内存中生效，不保存真实 API Key。")
+        footer_hint.setObjectName("mutedLabel")
+        footer_hint.setWordWrap(True)
+        ll.addWidget(footer_hint)
+        root.addWidget(left, 1)
+
+        # 右列：添加入口 + 说明
+        right_wrap = QWidget()
+        right_wrap.setFixedWidth(304)
+        right = QVBoxLayout(right_wrap)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(18)
+
         form = QFrame()
-        form.setObjectName("apiForm")
-        form_layout = QVBoxLayout(form)
-        form_layout.setContentsMargins(16, 14, 16, 14)
-        form_layout.setSpacing(6)
+        form.setObjectName("card")
+        add_shadow(form)
+        fl = QVBoxLayout(form)
+        fl.setContentsMargins(20, 18, 20, 18)
+        fl.setSpacing(0)
 
         form_title = QLabel("添加 API 接入")
-        form_title.setObjectName("sectionTitle")
-        form_layout.addWidget(form_title)
-        form_layout.addSpacing(4)
-
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
+        form_title.setObjectName("cardTitle")
+        fl.addWidget(form_title)
+        fl.addSpacing(4)
+        form_sub = QLabel("填写以下信息，将新接口加入左侧列表。")
+        form_sub.setObjectName("mutedLabel")
+        form_sub.setWordWrap(True)
+        fl.addWidget(form_sub)
+        fl.addSpacing(14)
 
         name_label = QLabel("名称")
         name_label.setObjectName("fieldLabel")
-        base_label = QLabel("API Base")
-        base_label.setObjectName("fieldLabel")
-        key_label = QLabel("API Key")
-        key_label.setObjectName("fieldLabel")
-
+        fl.addWidget(name_label)
+        fl.addSpacing(6)
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("例如：DeepSeek")
         self.name_edit.setFixedHeight(38)
+        fl.addWidget(self.name_edit)
+        fl.addSpacing(12)
+
+        base_label = QLabel("API Base")
+        base_label.setObjectName("fieldLabel")
+        fl.addWidget(base_label)
+        fl.addSpacing(6)
         self.base_edit = QLineEdit()
         self.base_edit.setPlaceholderText("https://api.example.com/v1")
         self.base_edit.setFixedHeight(38)
+        fl.addWidget(self.base_edit)
+        fl.addSpacing(12)
+
+        key_label = QLabel("API Key")
+        key_label.setObjectName("fieldLabel")
+        fl.addWidget(key_label)
+        fl.addSpacing(6)
         self.key_edit = QLineEdit()
         self.key_edit.setPlaceholderText("YOUR_API_KEY")
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setFixedHeight(38)
+        fl.addWidget(self.key_edit)
+        fl.addSpacing(10)
 
-        grid.addWidget(name_label, 0, 0)
-        grid.addWidget(base_label, 0, 1)
-        grid.addWidget(self.name_edit, 1, 0)
-        grid.addWidget(self.base_edit, 1, 1)
-        grid.addWidget(key_label, 2, 0, 1, 2)
-        grid.addWidget(self.key_edit, 3, 0, 1, 2)
-        grid.setColumnStretch(0, 2)
-        grid.setColumnStretch(1, 3)
-        form_layout.addLayout(grid)
-
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(0, 4, 0, 0)
         self.form_hint = QLabel("演示模式：不会发起真实请求")
         self.form_hint.setObjectName("formHint")
-        action_row.addWidget(self.form_hint, 1)
+        self.form_hint.setWordWrap(True)
+        self.form_hint.setMinimumHeight(18)
+        fl.addWidget(self.form_hint)
+        fl.addSpacing(10)
+
         self.add_btn = QPushButton("接入 API")
-        self.add_btn.setObjectName("smallPrimary")
+        self.add_btn.setObjectName("primaryButton")
         self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_btn.clicked.connect(self._on_add_api)
-        action_row.addWidget(self.add_btn)
-        form_layout.addLayout(action_row)
-        root.addWidget(form)
+        fl.addWidget(self.add_btn)
+        right.addWidget(form)
 
-        root.addStretch(1)
+        info_card = QFrame()
+        info_card.setObjectName("card")
+        add_shadow(info_card)
+        il = QVBoxLayout(info_card)
+        il.setContentsMargins(20, 16, 20, 16)
+        il.setSpacing(8)
+        info_top = QHBoxLayout()
+        info_top.setContentsMargins(0, 0, 0, 0)
+        info_top.setSpacing(8)
+        info_icon = QLabel()
+        info_icon.setPixmap(make_pixmap("info", PRIMARY, 18))
+        info_icon.setFixedSize(18, 18)
+        info_title = QLabel("关于设置")
+        info_title.setObjectName("cardTitle")
+        info_top.addWidget(info_icon)
+        info_top.addWidget(info_title)
+        info_top.addStretch(1)
+        il.addLayout(info_top)
+        info_text = QLabel(
+            "所有改动仅用于界面预览：不会发起真实请求，也不会保存任何 API 凭据。"
+            "点击左上角输入方式或右上角返回按钮可回到评估页面。"
+        )
+        info_text.setObjectName("tipText")
+        info_text.setWordWrap(True)
+        il.addWidget(info_text)
+        info_chip = QLabel("当前：设置")
+        info_chip.setObjectName("miniChip")
+        info_chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        il.addWidget(info_chip, 0, Qt.AlignmentFlag.AlignLeft)
+        right.addWidget(info_card)
+        right.addStretch(1)
+        root.addWidget(right_wrap)
 
-        footer = QHBoxLayout()
-        footer.setContentsMargins(0, 10, 0, 0)
-        footer_hint = QLabel("界面样板 · 设置项将在后续版本接入实际存储")
-        footer_hint.setObjectName("mutedLabel")
-        footer.addWidget(footer_hint, 1)
-        done_btn = QPushButton("完成")
-        done_btn.setObjectName("outlineButton")
-        done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        done_btn.clicked.connect(self.hide)
-        footer.addWidget(done_btn)
-        root.addLayout(footer)
-
-        self.empty_label = QLabel("暂未接入 API，可在下方添加")
+        self.empty_label = QLabel("暂未接入 API，可在右侧添加")
         self.empty_label.setObjectName("mutedLabel")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -843,7 +903,7 @@ class MainWindow(QMainWindow):
         self.resize(1180, 760)
         self.setMinimumSize(1020, 690)
         self._mode = 0
-        self._settings: SettingsDialog | None = None
+        self._view = "workspace"
 
         root = QWidget()
         root.setObjectName("rootWidget")
@@ -897,7 +957,7 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
 
         self.settings_btn = SettingsButton()
-        self.settings_btn.clicked.connect(self.open_settings)
+        self.settings_btn.clicked.connect(self._on_settings_clicked)
         layout.addWidget(self.settings_btn)
         return sidebar
 
@@ -921,14 +981,27 @@ class MainWindow(QMainWindow):
         title_box.addWidget(self.subtitle_label)
         header.addLayout(title_box)
         header.addStretch(1)
-        badge = QLabel("UI 样板 · 未接入评估功能")
-        badge.setObjectName("badge")
-        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.badge = QLabel("UI 样板 · 未接入评估功能")
+        self.badge.setObjectName("badge")
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.back_btn = QPushButton("返回评估")
+        self.back_btn.setObjectName("outlineButton")
+        self.back_btn.setIcon(make_icon("arrow-left", PRIMARY, 16))
+        self.back_btn.setIconSize(QSize(16, 16))
+        self.back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_btn.clicked.connect(self.show_workspace)
+        self.back_btn.setVisible(False)
+        header.addWidget(self.back_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(header)
         layout.addSpacing(22)
 
-        body = QHBoxLayout()
+        self.body_stack = QStackedWidget()
+
+        # --- 评估工作区：主卡片 + 右侧信息栏 ---
+        workspace = QWidget()
+        workspace.setObjectName("workspacePage")
+        body = QHBoxLayout(workspace)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(20)
 
@@ -974,8 +1047,12 @@ class MainWindow(QMainWindow):
         right_wrap.setLayout(right)
         right_wrap.setFixedWidth(304)
         body.addWidget(right_wrap)
+        self.body_stack.addWidget(workspace)
 
-        layout.addLayout(body, 1)
+        # --- 内嵌设置页（同一窗口内切换，不弹窗）---
+        self.settings_page = SettingsPage()
+        self.body_stack.addWidget(self.settings_page)
+        layout.addWidget(self.body_stack, 1)
         return main
 
     def _build_dimension_card(self) -> QFrame:
@@ -1067,9 +1144,6 @@ class MainWindow(QMainWindow):
         self._mode = index
         self.mode_switch.set_mode(index)
         self.stack.setCurrentIndex(index)
-        title, subtitle = self.MODE_INFO[index]
-        self.title_label.setText(title)
-        self.subtitle_label.setText(subtitle)
         if index == 0:
             self.tip_label.setText(
                 "点击「开始评估」后，系统会从六个维度给出评分与改进建议。\n\n"
@@ -1084,6 +1158,7 @@ class MainWindow(QMainWindow):
             )
             self.tip_chip.setText("当前：上传文件")
             self._on_file_changed()
+        self.show_workspace()
 
     def _set_status(self, text: str, state: str = "idle") -> None:
         self.status_label.setText(text)
@@ -1126,13 +1201,31 @@ class MainWindow(QMainWindow):
                 f"界面样板：已选择「{os.path.basename(path)}」，评估功能尚未接入（PRD F-008）", "info"
             )
 
-    def open_settings(self) -> SettingsDialog:
-        if self._settings is None:
-            self._settings = SettingsDialog(self)
-        self._settings.show()
-        self._settings.raise_()
-        self._settings.activateWindow()
-        return self._settings
+    def _on_settings_clicked(self) -> None:
+        if self._view == "settings":
+            self.show_workspace()
+        else:
+            self.open_settings()
+
+    def show_workspace(self) -> None:
+        self._view = "workspace"
+        self.body_stack.setCurrentIndex(0)
+        self.settings_btn.set_active(False)
+        self.badge.setVisible(True)
+        self.back_btn.setVisible(False)
+        title, subtitle = self.MODE_INFO[self._mode]
+        self.title_label.setText(title)
+        self.subtitle_label.setText(subtitle)
+
+    def open_settings(self) -> SettingsPage:
+        self._view = "settings"
+        self.body_stack.setCurrentIndex(1)
+        self.settings_btn.set_active(True)
+        self.badge.setVisible(False)
+        self.back_btn.setVisible(True)
+        self.title_label.setText("设置")
+        self.subtitle_label.setText("管理默认评估模型与 API 接入，所有改动仅用于界面演示")
+        return self.settings_page
 
 
 # ---------------------------------------------------------------------------
@@ -1168,6 +1261,8 @@ def build_stylesheet() -> str:
         border: 1px solid #E2EBF7;
         border-radius: 16px;
     }}
+    QWidget#workspacePage, QWidget#settingsPage {{ background: transparent; }}
+    QFrame#divider {{ background: #EDF3FB; border: none; }}
     QLabel#cardTitle {{ font-size: 15px; font-weight: 700; color: {TEXT}; }}
     QLabel#mutedLabel {{ font-size: 12px; color: #7B8CA3; }}
     QLabel#tipText {{ font-size: 13px; color: #475569; }}
@@ -1386,10 +1481,11 @@ def export_previews(out_dir: str) -> list[str]:
         window.upload_page.set_file(sample)
     snap(window, "02_upload_mode.png")
 
-    dialog = window.open_settings()
-    snap(dialog, "03_settings.png")
+    window.set_mode(0)
+    window.open_settings()
+    snap(window, "03_settings.png")
 
-    dialog.hide()
+    window.show_workspace()
     window.close()
     return outputs
 

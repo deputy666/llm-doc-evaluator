@@ -30,18 +30,19 @@ class TestUISample(unittest.TestCase):
         self.app.processEvents()
 
     def tearDown(self):
-        if self.window._settings is not None:
-            self.window._settings.close()
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
 
     def test_default_is_text_mode(self):
         self.assertEqual(self.window._mode, 0)
+        self.assertEqual(self.window._view, "workspace")
         self.assertEqual(self.window.stack.currentIndex(), 0)
+        self.assertEqual(self.window.body_stack.currentIndex(), 0)
         self.assertEqual(self.window.title_label.text(), "文本输入")
         self.assertEqual(self.window.mode_switch.mode(), 0)
         self.assertTrue(self.window.settings_btn.isVisible())
+        self.assertFalse(self.window.back_btn.isVisible())
 
     def test_mode_switch_changes_page_and_title(self):
         self.window.set_mode(1)
@@ -86,39 +87,84 @@ class TestUISample(unittest.TestCase):
         self.assertTrue(page.file_row.isHidden())
         self.assertIsNone(page.current_file)
 
-    def test_settings_api_add_remove_mock(self):
-        dialog = self.window.open_settings()
+    def test_settings_is_inline_page(self):
+        page = self.window.open_settings()
         self.app.processEvents()
-        self.assertEqual(len(dialog.api_rows), 2)
-        first_name = dialog.api_rows[0].findChild(QLabel, "apiName")
+        self.assertEqual(self.window._view, "settings")
+        self.assertEqual(self.window.body_stack.currentIndex(), 1)
+        self.assertIs(page, self.window.settings_page)
+        self.assertFalse(page.isWindow())
+        self.assertIs(page.window(), self.window)
+        self.assertEqual(self.window.title_label.text(), "设置")
+        self.assertTrue(self.window.back_btn.isVisible())
+        self.assertFalse(self.window.badge.isVisible())
+        self.assertTrue(self.window.settings_btn._active)
+
+        # 返回按钮回到原模式，输入内容保留
+        self.window.set_mode(0)
+        self.window.text_page.editor.setPlainText("保留的输入内容")
+        self.window.open_settings()
+        self.window.back_btn.click()
+        self.app.processEvents()
+        self.assertEqual(self.window._view, "workspace")
+        self.assertEqual(self.window.body_stack.currentIndex(), 0)
+        self.assertEqual(self.window.title_label.text(), "文本输入")
+        self.assertEqual(self.window.text_page.editor.toPlainText(), "保留的输入内容")
+        self.assertTrue(self.window.badge.isVisible())
+        self.assertFalse(self.window.back_btn.isVisible())
+        self.assertFalse(self.window.settings_btn._active)
+
+    def test_gear_toggles_between_workspace_and_settings(self):
+        self.window.set_mode(1)
+        self.window.settings_btn.clicked.emit()
+        self.app.processEvents()
+        self.assertEqual(self.window._view, "settings")
+        self.assertEqual(self.window.body_stack.currentIndex(), 1)
+        # 在设置页切换输入方式会直接回到评估工作区
+        self.window.set_mode(0)
+        self.app.processEvents()
+        self.assertEqual(self.window._view, "workspace")
+        self.assertEqual(self.window.stack.currentIndex(), 0)
+        self.assertEqual(self.window.mode_switch.mode(), 0)
+        # 再点齿轮进入，再点一次退出
+        self.window.settings_btn.clicked.emit()
+        self.assertEqual(self.window._view, "settings")
+        self.window.settings_btn.clicked.emit()
+        self.assertEqual(self.window._view, "workspace")
+
+    def test_settings_api_add_remove_mock(self):
+        page = self.window.open_settings()
+        self.app.processEvents()
+        self.assertEqual(len(page.api_rows), 2)
+        first_name = page.api_rows[0].findChild(QLabel, "apiName")
         self.assertEqual(first_name.text(), "OpenAI 默认")
 
         # 缺字段时提示
-        dialog.add_btn.click()
-        self.assertIn("请填写", dialog.form_hint.text())
-        self.assertEqual(len(dialog.api_rows), 2)
+        page.add_btn.click()
+        self.assertIn("请填写", page.form_hint.text())
+        self.assertEqual(len(page.api_rows), 2)
 
-        dialog.name_edit.setText("测试 API")
-        dialog.base_edit.setText("https://api.example.com/v1")
-        dialog.key_edit.setText("YOUR_API_KEY")
-        dialog.add_btn.click()
-        self.assertEqual(len(dialog.api_rows), 3)
-        self.assertIn("已添加", dialog.form_hint.text())
-        self.assertEqual(dialog.key_edit.text(), "")
-        self.assertEqual(dialog.api_count_label.text(), "· 3 个")
+        page.name_edit.setText("测试 API")
+        page.base_edit.setText("https://api.example.com/v1")
+        page.key_edit.setText("YOUR_API_KEY")
+        page.add_btn.click()
+        self.assertEqual(len(page.api_rows), 3)
+        self.assertIn("已添加", page.form_hint.text())
+        self.assertEqual(page.key_edit.text(), "")
+        self.assertEqual(page.api_count_label.text(), "· 3 个")
         # 列表中只展示掩码，不回显输入
-        added_meta = dialog.api_rows[-1].findChild(QLabel, "apiMeta")
+        added_meta = page.api_rows[-1].findChild(QLabel, "apiMeta")
         self.assertNotIn("YOUR_API_KEY", added_meta.text())
 
-        dialog._remove_api_row(dialog.api_rows[0])
-        self.assertEqual(len(dialog.api_rows), 2)
-        self.assertIn("已移除", dialog.form_hint.text())
+        page._remove_api_row(page.api_rows[0])
+        self.assertEqual(len(page.api_rows), 2)
+        self.assertIn("已移除", page.form_hint.text())
 
-        dialog._remove_api_row(dialog.api_rows[0])
-        dialog._remove_api_row(dialog.api_rows[0])
-        self.assertEqual(len(dialog.api_rows), 0)
-        self.assertTrue(dialog.empty_label.isVisible())
-        self.assertEqual(dialog.api_count_label.text(), "· 0 个")
+        page._remove_api_row(page.api_rows[0])
+        page._remove_api_row(page.api_rows[0])
+        self.assertEqual(len(page.api_rows), 0)
+        self.assertTrue(page.empty_label.isVisible())
+        self.assertEqual(page.api_count_label.text(), "· 0 个")
 
 
 if __name__ == "__main__":
