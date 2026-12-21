@@ -7,7 +7,7 @@ ui/app.py
     - 仅负责界面展示与交互（主窗口、页面、控件、样式、预览图导出）；
     - 业务功能统一放在 core/（大模型调用与评估、文档解析、上传落盘、本地加密存储、配置）；
     - 文本输入 / 上传文件（上传文件会复制保存到 uploads/ 目录）；
-    - 模型 / API 地址 / Key 均由用户自行添加，配置仅保存在本机；
+    - 主流模型通过下拉选择，接口地址自动匹配，只需填写对应 API Key；配置仅保存在本机；
     - 评估结果在软件内以评分环、维度卡片与改进建议展示。
 
 运行：
@@ -42,6 +42,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -369,6 +370,20 @@ class SettingsButton(QWidget):
         )
 
 
+class ModelComboBox(QComboBox):
+    """设置页主流模型下拉框：右侧自绘 chevron，避免依赖平台默认箭头。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setMaxVisibleItems(12)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        draw_icon(painter, "chevron-down", QRectF(self.width() - 32, (self.height() - 16) / 2, 16, 16), ICON_IDLE)
+
+
 class DropZone(QFrame):
     """上传文件模式下的拖拽区（仅展示，不读取文件内容）。"""
 
@@ -607,14 +622,13 @@ class UploadPage(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# 设置页：自建模型 API 列表（最新添加项用于评估，仅保存在本机，API Key 加密）
+# 设置页：主流模型下拉 + API Key 接入列表（最新接入项用于评估，仅保存在本机，API Key 加密）
 # ---------------------------------------------------------------------------
 class ApiRow(QFrame):
     def __init__(
         self,
         entry_id: str,
-        model: str,
-        api_base: str,
+        preset: dict,
         api_key: str,
         parent: QWidget | None = None,
     ):
@@ -622,8 +636,10 @@ class ApiRow(QFrame):
         self.setObjectName("apiRow")
         self.setFixedHeight(60)
         self.entry_id = entry_id
-        self.model = model
-        self.api_base = api_base
+        self.preset = preset
+        self.model = preset["model"]
+        self.label = preset["label"]
+        self.api_base = preset["api_base"]
         self._api_key = api_key
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 8, 8, 8)
@@ -632,11 +648,11 @@ class ApiRow(QFrame):
         info = QVBoxLayout()
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(2)
-        title = QLabel(model)
+        title = QLabel(self.label)
         title.setObjectName("apiName")
-        meta = QLabel(f"{api_base}  ·  {MASKED_KEY}")
+        meta = QLabel(f"{self.api_base}  ·  {MASKED_KEY}")
         meta.setObjectName("apiMeta")
-        meta.setToolTip(api_base)
+        meta.setToolTip(self.api_base)
         info.addWidget(title)
         info.addWidget(meta)
         row.addLayout(info, 1)
@@ -655,7 +671,7 @@ class ApiRow(QFrame):
 
 
 class SettingsPage(QWidget):
-    """内嵌设置页：用户自行添加模型 API，API Key 加密保存在本机。"""
+    """内嵌设置页：选择主流模型并填写对应 API Key，配置加密保存在本机。"""
 
     modelChanged = Signal(str)
 
@@ -677,7 +693,7 @@ class SettingsPage(QWidget):
         ll.setContentsMargins(24, 22, 24, 22)
         ll.setSpacing(0)
 
-        intro = QLabel("模型名称、API 地址与 Key 均由你自行添加；最新添加的模型直接用于评估。")
+        intro = QLabel("从主流模型中选择对应项并填写该服务商的 API Key，接口地址自动匹配；最新接入的模型直接用于评估。")
         intro.setObjectName("mutedLabel")
         intro.setWordWrap(True)
         ll.addWidget(intro)
@@ -692,7 +708,7 @@ class SettingsPage(QWidget):
         header.addWidget(api_title)
         header.addWidget(self.api_count_label)
         header.addStretch(1)
-        header_hint = QLabel("仅保存在本机 · 最新添加生效")
+        header_hint = QLabel("仅保存在本机 · 最新接入生效")
         header_hint.setObjectName("mutedLabel")
         header.addWidget(header_hint)
         ll.addLayout(header)
@@ -734,32 +750,32 @@ class SettingsPage(QWidget):
         fl.setContentsMargins(20, 18, 20, 18)
         fl.setSpacing(0)
 
-        form_title = QLabel("添加模型 API")
+        form_title = QLabel("接入模型 API")
         form_title.setObjectName("cardTitle")
         fl.addWidget(form_title)
         fl.addSpacing(4)
-        form_sub = QLabel("模型名称、API 地址与 Key 均由你自行填写，接入后加密保存在本机。")
+        form_sub = QLabel("选择主流模型后接口地址自动匹配，只需填写该服务商的 API Key。")
         form_sub.setObjectName("mutedLabel")
         form_sub.setWordWrap(True)
         fl.addWidget(form_sub)
         fl.addSpacing(14)
 
-        model_label = QLabel("模型名称")
+        model_label = QLabel("选择模型")
         model_label.setObjectName("fieldLabel")
         fl.addWidget(model_label)
         fl.addSpacing(6)
-        self.model_edit = QLineEdit()
-        self.model_edit.setFixedHeight(38)
-        fl.addWidget(self.model_edit)
-        fl.addSpacing(12)
-
-        base_label = QLabel("API 地址")
-        base_label.setObjectName("fieldLabel")
-        fl.addWidget(base_label)
+        self.model_select = ModelComboBox()
+        for preset in config.MODEL_PRESETS:
+            self.model_select.addItem(preset["label"], preset["key"])
+        self.model_select.setFixedHeight(38)
+        self.model_select.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_select.currentIndexChanged.connect(self._on_preset_changed)
+        fl.addWidget(self.model_select)
         fl.addSpacing(6)
-        self.base_edit = QLineEdit()
-        self.base_edit.setFixedHeight(38)
-        fl.addWidget(self.base_edit)
+        self.api_base_label = QLabel("")
+        self.api_base_label.setObjectName("mutedLabel")
+        self.api_base_label.setWordWrap(True)
+        fl.addWidget(self.api_base_label)
         fl.addSpacing(12)
 
         key_label = QLabel("API Key")
@@ -773,7 +789,7 @@ class SettingsPage(QWidget):
         fl.addWidget(self.key_edit)
         fl.addSpacing(10)
 
-        self.form_hint = QLabel("配置仅保存在本机")
+        self.form_hint = QLabel("配置仅保存在本机，API Key 加密存储")
         self.form_hint.setObjectName("formHint")
         self.form_hint.setWordWrap(True)
         self.form_hint.setMinimumHeight(18)
@@ -806,8 +822,8 @@ class SettingsPage(QWidget):
         info_top.addStretch(1)
         il.addLayout(info_top)
         info_text = QLabel(
-            "模型、API 地址与 API Key 只保存在本机配置文件，API Key 经 Windows 系统加密；"
-            "界面只显示掩码，不写入日志。评估时文档内容会发送至你添加的 API 地址。"
+            "所选模型与接口地址由预设自动匹配并保存在本机，API Key 经 Windows 系统加密；"
+            "界面只显示掩码，不写入日志。评估时文档内容会发送至对应模型服务商接口。"
         )
         info_text.setObjectName("tipText")
         info_text.setWordWrap(True)
@@ -823,6 +839,7 @@ class SettingsPage(QWidget):
         self.empty_label = QLabel("暂未接入模型，可在右侧添加")
         self.empty_label.setObjectName("mutedLabel")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._on_preset_changed(self.model_select.currentIndex())
         self._load_from_store()
 
     # -- 本地模型配置读写（API Key 经 DPAPI 加密保存在本机） -----------------
@@ -832,19 +849,35 @@ class SettingsPage(QWidget):
             index = next((i for i, e in enumerate(entries) if e["id"] == selected_id), -1)
             if index >= 0 and index != len(entries) - 1:
                 entries = entries[:index] + entries[index + 1:] + [entries[index]]
+        migrated = False
         for entry in entries:
-            self._append_api_row(
-                entry["id"], entry["model"], entry["api_base"], entry["api_key"]
-            )
+            preset = config.find_model_preset(entry["model"])
+            if preset is None:
+                continue  # 旧的自定义模型名不在主流预设中，跳过（不用于评估）
+            self._append_api_row(entry["id"], preset, entry["api_key"])
+            if preset["model"] != entry["model"] or preset["api_base"] != entry["api_base"]:
+                migrated = True
         self._refresh_api_state()
+        if migrated:
+            self._persist()
+
+    def current_preset(self) -> dict:
+        index = self.model_select.currentIndex()
+        if not 0 <= index < len(config.MODEL_PRESETS):
+            index = 0
+        return config.MODEL_PRESETS[index]
+
+    def _on_preset_changed(self, index: int) -> None:
+        preset = self.current_preset()
+        self.api_base_label.setText(f"接口地址：{preset['api_base']}（自动匹配）")
 
     def selected_entry(self) -> ApiRow | None:
-        """没有默认模型下拉框：最新添加（列表最后一项）的模型用于评估。"""
+        """最新接入（列表最后一项）的模型用于评估。"""
         return self.api_rows[-1] if self.api_rows else None
 
     def current_model_label(self) -> str:
         row = self.selected_entry()
-        return row.model if row else ""
+        return row.label if row else ""
 
     def _emit_model(self) -> None:
         self.modelChanged.emit(self.current_model_label())
@@ -874,7 +907,7 @@ class SettingsPage(QWidget):
             return None
         return {
             "enabled": True,
-            "label": row.model,
+            "label": row.label,
             "api_base": row.api_base,
             "api_key": row._api_key,
             "model": row.model,
@@ -883,9 +916,9 @@ class SettingsPage(QWidget):
         }
 
     def _append_api_row(
-        self, entry_id: str, model: str, api_base: str, api_key: str
+        self, entry_id: str, preset: dict, api_key: str
     ) -> ApiRow:
-        row = ApiRow(entry_id, model, api_base, api_key)
+        row = ApiRow(entry_id, preset, api_key)
         row.delete_btn.clicked.connect(lambda checked=False, r=row: self._remove_api_row(r))
         self.api_rows.append(row)
         empty_index = self.api_layout.indexOf(self.empty_label)
@@ -922,20 +955,18 @@ class SettingsPage(QWidget):
             self.empty_label.setVisible(False)
 
     def _on_add_api(self) -> None:
-        model = self.model_edit.text().strip()
-        base = self.base_edit.text().strip()
+        preset = self.current_preset()
         key = self.key_edit.text().strip()
-        if not model or not base or not key:
-            self.form_hint.setText("请填写模型名称、API 地址与 API Key")
+        if not key:
+            self.form_hint.setText("请填写所选模型的 API Key")
             return
         entry_id = uuid.uuid4().hex[:12]
-        row = self._append_api_row(entry_id, model, base, key)
+        self.form_hint.setText("")
+        row = self._append_api_row(entry_id, preset, key)
         self._sync_after_change()
-        self.model_edit.clear()
-        self.base_edit.clear()
         self.key_edit.clear()
-        if not self.form_hint.text().startswith("本地保存失败"):
-            self.form_hint.setText(f"已接入「{model}」，已加密保存到本机")
+        if "本地保存失败" not in self.form_hint.text():
+            self.form_hint.setText(f"已接入「{preset['label']}」，API Key 已加密保存到本机")
         self.api_scroll.ensureWidgetVisible(row)
 
 
@@ -1576,7 +1607,7 @@ class MainWindow(QMainWindow):
         if index == 0:
             self.tip_label.setText(
                 "点击「开始评估」后，系统会从六个维度给出评分与改进建议。\n\n"
-                "评估使用最新添加的在线模型，需先接入对应 API Key。"
+                "评估使用最新接入的主流模型，需先填写对应 API Key。"
             )
             self.tip_chip.setText("当前：文本输入")
             self._on_text_changed()
@@ -1653,7 +1684,7 @@ class MainWindow(QMainWindow):
             return
         llm_config = self.settings_page.get_llm_config()
         if llm_config is None:
-            self._set_status("请先在设置中添加模型 API 后再开始评估", "warn")
+            self._set_status("请先在设置中选择模型并填写 API Key 后再开始评估", "warn")
             return
 
         self._pending_model_label = llm_config["label"]
@@ -1717,7 +1748,7 @@ class MainWindow(QMainWindow):
         self.back_btn.setVisible(True)
         self.back_btn.setText("返回评估")
         self.title_label.setText("设置")
-        self.subtitle_label.setText("自行添加模型 API，配置仅保存在本机，API Key 加密存储")
+        self.subtitle_label.setText("选择主流模型并填写对应 API Key，接口地址自动匹配，配置仅保存在本机")
         return self.settings_page
 
 
@@ -1926,6 +1957,25 @@ def build_stylesheet() -> str:
         selection-background-color: #CFE0FF;
     }}
     QLineEdit:focus {{ border: 1px solid {PRIMARY}; }}
+    QComboBox {{
+        background: #FBFDFF;
+        border: 1px solid #D9E5F6;
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-size: 13px;
+        color: {TEXT};
+    }}
+    QComboBox:hover {{ border-color: #9FC1F2; }}
+    QComboBox:focus {{ border-color: {PRIMARY}; }}
+    QComboBox::drop-down {{ border: none; width: 30px; }}
+    QComboBox QAbstractItemView {{
+        background: #FFFFFF;
+        border: 1px solid #DCE7F5;
+        padding: 4px;
+        selection-background-color: #EAF2FF;
+        selection-color: {PRIMARY_DARK};
+        outline: 0;
+    }}
     QScrollArea#apiScroll {{ background: transparent; border: none; }}
     QWidget#apiListContainer {{ background: transparent; }}
     QWidget#resultPage, QWidget#resultContent {{ background: transparent; }}

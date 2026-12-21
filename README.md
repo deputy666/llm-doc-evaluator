@@ -2,7 +2,7 @@
 
 > 软件开发课程设计 · 题目6 · 指导老师：李超
 
-基于 **PySide6** 的 Windows 桌面软件：支持直接输入文本或上传 TXT / DOCX / PDF 文档，调用**用户自行添加的模型 API**从 6 个维度自动评分（0~10），加权汇总为 0~100 总分，并在软件内展示评分环、维度卡片、评分依据与改进建议。
+基于 **PySide6** 的 Windows 桌面软件：支持直接输入文本或上传 TXT / DOCX / PDF 文档，从内置主流模型预设中选择模型并填写对应 API Key，从 6 个维度自动评分（0~10），加权汇总为 0~100 总分，并在软件内展示评分环、维度卡片、评分依据与改进建议。
 
 > 原 Flask 网页版（`app.py`、`templates/`、`static/`）已移除，软件不再启动本地 `127.0.0.1` 网页。
 
@@ -15,7 +15,7 @@
 | 蓝白简约桌面界面 | 无边框窗口 + 自绘蓝色标题栏（最小化 / 关闭），左上角切换输入方式，左下角齿轮进入内嵌设置页 |
 | 文本输入 | 直接粘贴或输入文档正文，实时字数统计 |
 | 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），文件复制保存到 `uploads/` 目录 |
-| 在线模型评估 | 不预置模型/API；由用户自行填写模型名称、API 地址与 API Key，添加并选中后点击「开始评估」 |
+| 在线模型评估 | 下拉选择内置主流模型预设（14 项），接口地址与模型 ID 自动匹配，只需填写对应 API Key；最新接入项用于评估 |
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
 | 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议 |
 | API 隐私保护 | 配置仅保存在本机 `%APPDATA%\DocEvaluator\config.json`；API Key 经 Windows DPAPI 加密存储，界面只显示掩码、不写日志 |
@@ -35,7 +35,7 @@ pip install -r requirements.txt -r requirements-ui.txt
 ```
 
 2. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
-3. 首次使用：点击左下角齿轮 → 在「添加模型 API」中自行填写**模型名称、API 地址、API Key**（三项均无预置；仅 API Key 输入框有 `YOUR_API_KEY` 提示）→ 点击「接入 API」→「返回评估」。
+3. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
 4. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
 
 也可直接运行：
@@ -54,16 +54,25 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 
 启动器为 GUI 子系统（无黑框控制台），优先以 `pythonw.exe` 与 `CREATE_NO_WINDOW` 启动界面；启动失败才弹窗提示。查找 Python 的顺序：`DOC_EVAL_PYTHON` → `.venv\Scripts\pythonw.exe` / `python.exe` → `python\pythonw.exe` / `python.exe` → PATH 中的 `pythonw.exe` / `python.exe` / `pyw.exe` / `py.exe`。
 
-### 模型与 API 配置（无内置默认）
+### 模型与 API 配置（主流模型预设，自动匹配地址）
 
-- 软件不预置任何模型、服务商或 API 地址；每个接入项由用户自行填写：
-  - **模型名称**：既用于界面展示，也作为调用时请求体的 `model` 字段；
-  - **API 地址**：OpenAI 兼容接口的 Base URL，评估时请求 `<API 地址>/chat/completions`；
-  - **API Key**：仅保存在本机并以 Windows DPAPI 加密存储。
-- 添加后显示在「已接入模型 API」列表；设置页不设「默认评估模型」选择栏，最新添加的模型标记「使用中」并直接用于评估，删除后自动回退到前一个模型，本地配置同步更新。
+- 设置页不再手填模型名称与 API 地址，改为下拉选择内置主流模型预设；接口地址与请求体 `model` ID 由 `core/config.py` 的 `MODEL_PRESETS` 自动匹配并只读展示，用户只需填写该服务商的 **API Key**：
+
+| 服务商 | 可选模型（下拉展示名） | 请求模型 ID | 自动匹配 API 地址 |
+|---|---|---|---|
+| DeepSeek | DeepSeek 4.1 Flash / DeepSeek V4 Pro | `deepseek-flash` / `deepseek-v4-pro` | `https://api.deepseek.com` |
+| 通义千问 | 通义千问 Plus / Max / Flash | `qwen-plus` / `qwen-max` / `qwen-flash` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| Kimi | Kimi K3.1 Pro / K3.1 Pro 高速版 | `kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed` | `https://api.moonshot.cn/v1` |
+| 智谱 GLM | GLM-5.3 / GLM-4.7 | `glm-5.3` / `glm-4.7` | `https://open.bigmodel.cn/api/paas/v4` |
+| 豆包（火山方舟） | 豆包 Seed 2.2 Turbo / Seed 2.1 Pro | `doubao-seed-2-2-turbo-261215` / `doubao-seed-2-1-pro-260915` | `https://ark.cn-beijing.volces.com/api/v3` |
+| OpenAI | GPT-6.2 Sol / GPT-6.3 Astra / GPT-5.6 Luna | `gpt-6.2-sol` / `gpt-6.3-astra` / `gpt-5.6-luna` | `https://api.openai.com/v1` |
+
+- 请求地址为自动地址 + `/chat/completions`；预设核对日期 2026-12-21，服务商调整接口或模型后只需更新 `MODEL_PRESETS`。
+- 添加后显示在「已接入模型 API」列表；设置页不设「默认评估模型」选择栏，最新接入的模型标记「使用中」并直接用于评估，删除后回退前一个模型。
+- 旧配置迁移：若旧本地配置里的模型展示名能匹配预设（如 `DeepSeek 4.1Flash`），启动时自动改为 `deepseek-flash` + `https://api.deepseek.com` 并保留原加密 Key；不匹配任何预设的旧条目会被跳过，需重新下拉选择并填写 Key。
 - 尚未评估时，工作区右侧不显示「评估维度」卡；首次评估成功后显示。
-- 未接入模型时点击「开始评估」会提示先添加模型 API；网络、鉴权或返回格式异常时抛出错误并在界面显示「评估失败」，**不会回退本地评分**（软件只通过大模型评估，已删除本地启发式引擎）。
-- 评估时文档正文会发送至用户填写的 API 地址，请自行确认服务商可信。
+- 未接入模型时点击「开始评估」会提示先选择模型并填写 API Key；网络、鉴权或返回格式异常时抛出错误并在界面显示「评估失败」，**不会回退本地评分**（软件只通过大模型评估，已删除本地启发式引擎）。
+- 评估时文档正文会发送至所选预设对应的服务商 API 地址。
 
 ### 本地存储与隐私保护
 
@@ -100,7 +109,7 @@ llm_doc_evaluator/
 │   ├── document_parser.py              # TXT/DOCX/PDF 解析与编码兼容
 │   ├── uploads.py                      # 上传文件校验、复制保存到 uploads/
 │   ├── model_store.py                  # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
-│   ├── config.py                       # 评估维度、权重、上传限制、模型接口默认参数
+│   ├── config.py                       # 评估维度、权重、上传限制、14 项主流模型预设 MODEL_PRESETS
 │   ├── models.py                       # 数据结构（dataclass）
 │   └── report.py                       # 独立 HTML 报告与雷达图渲染（保留能力）
 ├── launcher.py                         # 启动入口：直接运行 ui.app
@@ -113,7 +122,7 @@ llm_doc_evaluator/
 │   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
 ├── tests/
 │   ├── test_core.py                    # 核心功能测试（14 项）
-│   ├── test_ui_app.py                  # 界面层测试（12 项）
+│   ├── test_ui_app.py                  # 界面层测试（13 项）
 │   ├── test_model_store.py             # 本地加密存储测试（5 项）
 │   └── test_launcher.py                # 启动器检查（6 项）
 ├── sample/                             # 示例文档
@@ -130,7 +139,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 37 项测试：`test_core` 14 项、`test_ui_app` 12 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 38 项测试：`test_core` 14 项、`test_ui_app` 13 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、主流模型预设选择与地址自动匹配、旧展示名迁移（`DeepSeek 4.1Flash` → `deepseek-flash`）、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 

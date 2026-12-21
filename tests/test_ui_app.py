@@ -21,6 +21,7 @@ if HAS_PYSIDE6:
     from PySide6.QtCore import Qt  # noqa: E402
     from PySide6.QtWidgets import QLabel  # noqa: E402
 
+    from core import config  # noqa: E402
     from ui import app as ui_app  # noqa: E402
     from core import result_from_llm_response  # noqa: E402
     from core.model_store import ModelStore  # noqa: E402
@@ -65,13 +66,13 @@ class TestDesktopApp(unittest.TestCase):
     # -- helpers ------------------------------------------------------------
     def _add_api(
         self,
-        model: str = "my-chat-model",
-        base: str = "https://api.example.com/v1",
+        preset_key: str = "deepseek-flash",
         key: str = TEST_KEY,
     ):
         page = self.window.open_settings()
-        page.model_edit.setText(model)
-        page.base_edit.setText(base)
+        index = page.model_select.findData(preset_key)
+        self.assertGreaterEqual(index, 0, f"未找到模型预设 {preset_key}")
+        page.model_select.setCurrentIndex(index)
         page.key_edit.setText(key)
         page.add_btn.click()
         self.app.processEvents()
@@ -126,18 +127,36 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.stack.currentIndex(), 0)
         self.assertEqual(self.window.title_label.text(), "文本输入")
 
-    def test_no_default_models_and_only_key_has_placeholder(self):
+    def test_model_presets_and_only_key_placeholder(self):
         page = self.window.open_settings()
         self.assertFalse(hasattr(page, "model_combo"))
+        self.assertFalse(hasattr(page, "model_edit"))
+        self.assertFalse(hasattr(page, "base_edit"))
         self.assertNotIn("默认评估模型", self._all_label_texts(page))
         self.assertIsNone(page.selected_entry())
         self.assertEqual(page.current_model_label(), "")
-        self.assertFalse(hasattr(page, "api_model_combo"))
-        self.assertEqual(page.model_edit.text(), "")
-        self.assertEqual(page.base_edit.text(), "")
+
+        labels = [page.model_select.itemText(i) for i in range(page.model_select.count())]
+        self.assertEqual(len(labels), len(config.MODEL_PRESETS))
+        for expected in (
+            "DeepSeek 4.1 Flash", "DeepSeek V4 Pro", "通义千问 Plus", "通义千问 Max",
+            "通义千问 Flash", "Kimi K3.1 Pro", "Kimi K3.1 Pro 高速版", "GLM-5.3",
+            "GLM-4.7", "豆包 Seed 2.2 Turbo", "GPT-6.2 Sol",
+        ):
+            self.assertIn(expected, labels)
+        for preset in config.MODEL_PRESETS:
+            self.assertTrue(preset["api_base"].startswith("https://"))
+            self.assertTrue(preset["model"])
+            self.assertTrue(preset["label"])
+
+        page.model_select.setCurrentIndex(page.model_select.findData("deepseek-flash"))
+        self.assertEqual(page.api_base_label.text(), "接口地址：https://api.deepseek.com（自动匹配）")
+        page.model_select.setCurrentIndex(page.model_select.findData("qwen-plus"))
+        self.assertIn("dashscope.aliyuncs.com/compatible-mode/v1", page.api_base_label.text())
+        page.model_select.setCurrentIndex(page.model_select.findData("glm-5.3"))
+        self.assertIn("open.bigmodel.cn/api/paas/v4", page.api_base_label.text())
+
         self.assertEqual(page.key_edit.text(), "")
-        self.assertEqual(page.model_edit.placeholderText(), "")
-        self.assertEqual(page.base_edit.placeholderText(), "")
         self.assertEqual(page.key_edit.placeholderText(), "YOUR_API_KEY")
         self.assertTrue(page.empty_label.isVisible())
         self.assertIsNone(page.get_llm_config())
@@ -153,11 +172,11 @@ class TestDesktopApp(unittest.TestCase):
 
         self.window.evaluate_btn.click()
         self.app.processEvents()
-        self.assertIn("请先在设置中添加模型 API", self.window.status_label.text())
+        self.assertIn("请先在设置中选择模型并填写 API Key", self.window.status_label.text())
         self.assertEqual(self.window._view, "workspace")
         self.assertTrue(self.window.evaluate_btn.isEnabled())
 
-    def test_settings_add_delete_custom_api_and_persist_encrypted(self):
+    def test_settings_add_delete_preset_api_and_persist_encrypted(self):
         page = self.window.open_settings()
         self.app.processEvents()
         self.assertEqual(self.window._view, "settings")
@@ -168,40 +187,35 @@ class TestDesktopApp(unittest.TestCase):
         self.assertTrue(self.window.back_btn.isVisible())
         self.assertTrue(self.window.settings_btn._active)
 
-        # 三个字段都必填
+        # 只需填写 API Key
         page.add_btn.click()
-        self.assertIn("请填写模型名称、API 地址与 API Key", page.form_hint.text())
+        self.assertIn("请填写所选模型的 API Key", page.form_hint.text())
         self.assertEqual(len(page.api_rows), 0)
 
-        page.model_edit.setText("my-chat")
-        page.base_edit.setText("https://my.api/v1")
-        page.add_btn.click()
-        self.assertEqual(len(page.api_rows), 0)
-        self.assertIn("API Key", page.form_hint.text())
-
+        # 接入 DeepSeek 4.1 Flash（下拉选择 → 地址自动匹配）
+        page.model_select.setCurrentIndex(page.model_select.findData("deepseek-flash"))
         page.key_edit.setText(TEST_KEY)
         page.add_btn.click()
         self.app.processEvents()
         self.assertEqual(len(page.api_rows), 1)
         self.assertIn("已接入", page.form_hint.text())
-        self.assertEqual(page.model_edit.text(), "")
-        self.assertEqual(page.base_edit.text(), "")
         self.assertEqual(page.key_edit.text(), "")
         self.assertEqual(page.api_count_label.text(), "· 1 个")
         row = page.api_rows[0]
-        self.assertEqual(row.model, "my-chat")
-        self.assertEqual(row.api_base, "https://my.api/v1")
+        self.assertEqual(row.label, "DeepSeek 4.1 Flash")
+        self.assertEqual(row.model, "deepseek-flash")
+        self.assertEqual(row.api_base, "https://api.deepseek.com")
         self.assertEqual(row._api_key, TEST_KEY)
         self.assertIn(ui_app.MASKED_KEY, row.findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
-        self.assertEqual(page.current_model_label(), "my-chat")
+        self.assertEqual(page.current_model_label(), "DeepSeek 4.1 Flash")
         self.assertIs(page.selected_entry(), row)
         self.assertEqual(row.status_label.text(), "使用中")
 
         cfg = page.get_llm_config()
-        self.assertEqual(cfg["model"], "my-chat")
-        self.assertEqual(cfg["label"], "my-chat")
-        self.assertEqual(cfg["api_base"], "https://my.api/v1")
+        self.assertEqual(cfg["model"], "deepseek-flash")
+        self.assertEqual(cfg["label"], "DeepSeek 4.1 Flash")
+        self.assertEqual(cfg["api_base"], "https://api.deepseek.com")
         self.assertEqual(cfg["api_key"], TEST_KEY)
         self.assertTrue(cfg["enabled"])
 
@@ -212,18 +226,21 @@ class TestDesktopApp(unittest.TestCase):
         self.assertNotIn(TEST_KEY, raw_config)
         self.assertIn("api_key_enc", raw_config)
         stored_entries, stored_selected = ModelStore(self.config_path).load()
-        self.assertEqual(stored_entries[0]["model"], "my-chat")
+        self.assertEqual(stored_entries[0]["model"], "deepseek-flash")
+        self.assertEqual(stored_entries[0]["api_base"], "https://api.deepseek.com")
         self.assertEqual(stored_entries[0]["api_key"], TEST_KEY)
         self.assertEqual(stored_selected, row.entry_id)
 
-        # 添加第二个自定义模型后，最新添加的模型直接用于评估
-        page.model_edit.setText("another-model")
-        page.base_edit.setText("http://localhost:8000/v1")
+        # 添加第二个模型（通义千问 Plus）后，最新接入的模型直接用于评估
+        page.model_select.setCurrentIndex(page.model_select.findData("qwen-plus"))
+        self.assertIn("dashscope.aliyuncs.com/compatible-mode/v1", page.api_base_label.text())
         page.key_edit.setText("sk-second-999")
         page.add_btn.click()
         self.assertEqual(len(page.api_rows), 2)
-        self.assertEqual(page.current_model_label(), "another-model")
-        self.assertEqual(page.get_llm_config()["model"], "another-model")
+        self.assertEqual(page.current_model_label(), "通义千问 Plus")
+        second_cfg = page.get_llm_config()
+        self.assertEqual(second_cfg["model"], "qwen-plus")
+        self.assertEqual(second_cfg["api_base"], "https://dashscope.aliyuncs.com/compatible-mode/v1")
         self.assertNotIn("sk-second-999", self._all_label_texts(page))
         self.assertEqual(page.api_rows[0].status_label.text(), "已接入")
         self.assertEqual(page.api_rows[1].status_label.text(), "使用中")
@@ -231,7 +248,8 @@ class TestDesktopApp(unittest.TestCase):
         # 删除最新模型后自动回退到前一个模型并持久化
         page._remove_api_row(page.api_rows[-1])
         self.assertEqual(len(page.api_rows), 1)
-        self.assertEqual(page.current_model_label(), "my-chat")
+        self.assertEqual(page.current_model_label(), "DeepSeek 4.1 Flash")
+        self.assertEqual(page.get_llm_config()["model"], "deepseek-flash")
         self.assertEqual(page.api_rows[0].status_label.text(), "使用中")
         self.assertEqual(page.api_count_label.text(), "· 1 个")
         self.assertEqual(ModelStore(self.config_path).load()[1], page.api_rows[0].entry_id)
@@ -249,7 +267,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertIsNone(selected)
 
     def test_restart_restores_models_and_key_from_local_store(self):
-        self._add_api(model="persist-chat", base="https://persist.example/v1", key=TEST_KEY)
+        self._add_api(preset_key="glm-5.3", key=TEST_KEY)
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
@@ -259,15 +277,50 @@ class TestDesktopApp(unittest.TestCase):
         )
         self.window.show()
         self.app.processEvents()
-        self.assertEqual(self.window.badge.text(), "当前模型：persist-chat")
+        self.assertEqual(self.window.badge.text(), "当前模型：GLM-5.3")
         page = self.window.open_settings()
         self.assertEqual(len(page.api_rows), 1)
-        self.assertEqual(page.api_rows[0].model, "persist-chat")
+        self.assertEqual(page.api_rows[0].model, "glm-5.3")
+        self.assertEqual(page.api_rows[0].label, "GLM-5.3")
+        self.assertEqual(page.api_rows[0].api_base, "https://open.bigmodel.cn/api/paas/v4")
         self.assertEqual(page.api_rows[0]._api_key, TEST_KEY)
-        self.assertEqual(page.current_model_label(), "persist-chat")
+        self.assertEqual(page.current_model_label(), "GLM-5.3")
         self.assertIs(page.selected_entry(), page.api_rows[0])
         self.assertIn(ui_app.MASKED_KEY, page.api_rows[0].findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
+
+    def test_legacy_model_display_name_migrates_to_preset(self):
+        """旧配置里模型为展示名 DeepSeek 4.1Flash 时，自动迁移为 deepseek-flash 预设。"""
+        ModelStore(self.config_path).save(
+            [
+                {
+                    "id": "legacy1",
+                    "model": "DeepSeek 4.1Flash",
+                    "api_base": "https://old.example/v1",
+                    "api_key": "sk-legacy-key-777",
+                }
+            ],
+            "legacy1",
+        )
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        self.window = ui_app.MainWindow(
+            upload_dir=self.upload_dir, config_path=self.config_path
+        )
+        self.window.show()
+        self.app.processEvents()
+        self.assertEqual(self.window.badge.text(), "当前模型：DeepSeek 4.1 Flash")
+        page = self.window.open_settings()
+        self.assertEqual(len(page.api_rows), 1)
+        self.assertEqual(page.api_rows[0].model, "deepseek-flash")
+        self.assertEqual(page.api_rows[0].label, "DeepSeek 4.1 Flash")
+        self.assertEqual(page.api_rows[0].api_base, "https://api.deepseek.com")
+        self.assertEqual(page.api_rows[0]._api_key, "sk-legacy-key-777")
+        entries, selected = ModelStore(self.config_path).load()
+        self.assertEqual(entries[0]["model"], "deepseek-flash")
+        self.assertEqual(entries[0]["api_base"], "https://api.deepseek.com")
+        self.assertEqual(selected, "legacy1")
 
     def test_gear_toggles_and_keeps_input(self):
         self.window.set_mode(0)
@@ -322,7 +375,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertIsNone(page.current_file)
 
     def test_text_evaluate_success_shows_result_and_back(self):
-        self._add_api(model="deepseek-chat", base="https://api.deepseek.com/v1")
+        self._add_api(preset_key="deepseek-flash")
         self.window.set_mode(0)
         sample_text = (
             "# 引言\n随着人工智能技术发展，文档质量评估需求持续增长。\n\n"
@@ -345,10 +398,10 @@ class TestDesktopApp(unittest.TestCase):
 
         self.assertEqual(captured["doc"].source_type, "text")
         self.assertTrue(captured["cfg"]["enabled"])
-        self.assertEqual(captured["cfg"]["model"], "deepseek-chat")
-        self.assertEqual(captured["cfg"]["api_base"], "https://api.deepseek.com/v1")
+        self.assertEqual(captured["cfg"]["model"], "deepseek-flash")
+        self.assertEqual(captured["cfg"]["api_base"], "https://api.deepseek.com")
         self.assertEqual(captured["cfg"]["api_key"], TEST_KEY)
-        self.assertEqual(captured["cfg"]["label"], "deepseek-chat")
+        self.assertEqual(captured["cfg"]["label"], "DeepSeek 4.1 Flash")
 
         result = self.window.result_page.result
         self.assertIsNotNone(result)
@@ -358,8 +411,8 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.title_label.text(), "评估报告")
         self.assertTrue(self.window.back_btn.isVisible())
         self.assertEqual(self.window.back_btn.text(), "返回修改")
-        self.assertIn("deepseek-chat", self.window.result_page.engine_label.text())
-        self.assertEqual(self.window.badge.text(), "引擎：deepseek-chat")
+        self.assertIn("DeepSeek 4.1 Flash", self.window.result_page.engine_label.text())
+        self.assertEqual(self.window.badge.text(), "引擎：DeepSeek 4.1 Flash")
         self.assertTrue(self.window.evaluate_btn.isEnabled())
         self.assertEqual(self.window.evaluate_btn.text(), "开始评估")
         self.assertFalse(self.window.dimension_card.isHidden())  # 评估后才出现评估维度卡
@@ -369,7 +422,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window._view, "workspace")
         self.assertEqual(self.window.body_stack.currentIndex(), 0)
         self.assertEqual(self.window.text_page.editor.toPlainText(), sample_text)
-        self.assertEqual(self.window.badge.text(), "当前模型：deepseek-chat")
+        self.assertEqual(self.window.badge.text(), "当前模型：DeepSeek 4.1 Flash")
 
     def test_upload_evaluate_uses_saved_file(self):
         self._add_api()
@@ -390,7 +443,7 @@ class TestDesktopApp(unittest.TestCase):
 
         self.assertEqual(captured["doc"].source_type, "txt")
         self.assertEqual(captured["doc"].filename, saved_name)
-        self.assertEqual(captured["cfg"]["model"], "my-chat-model")
+        self.assertEqual(captured["cfg"]["model"], "deepseek-flash")
         self.assertEqual(self.window.result_page.result.document.filename, saved_name)
 
     def test_evaluate_failure_restores_button(self):

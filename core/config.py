@@ -10,6 +10,7 @@ core/config.py
 """
 
 import os
+import re
 
 # ---------------------------------------------------------------------------
 # 评估维度定义
@@ -114,6 +115,143 @@ UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 # 桌面软件设置页自行添加，并保存在本机（见 core/model_store.py）。
 # LLM_CONFIG 仅保留请求参数默认值，供 evaluator 在配置缺失时兜底。
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 主流模型预设（设置页下拉选择，自动匹配接口地址与 API 模型 ID）
+# 用户只需选择模型并填写对应服务商的 API Key，避免手填名称/地址出错。
+# 核对日期：2026-12-21（以各服务商当前官方文档为准）
+# ---------------------------------------------------------------------------
+MODEL_PRESETS = [
+    {
+        "key": "deepseek-flash",
+        "provider": "DeepSeek",
+        "label": "DeepSeek 4.1 Flash",
+        "model": "deepseek-flash",
+        "api_base": "https://api.deepseek.com",
+        "aliases": ["DeepSeek 4.1Flash", "DeepSeekV4.1Flash", "DeepSeek V4.1 Flash"],
+    },
+    {
+        "key": "deepseek-v4-pro",
+        "provider": "DeepSeek",
+        "label": "DeepSeek V4 Pro",
+        "model": "deepseek-v4-pro",
+        "api_base": "https://api.deepseek.com",
+        "aliases": ["DeepSeek 4.1 Pro", "deepseek-v4-pro"],
+    },
+    {
+        "key": "qwen-plus",
+        "provider": "通义千问",
+        "label": "通义千问 Plus",
+        "model": "qwen-plus",
+        "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "aliases": ["Qwen Plus", "千问 Plus"],
+    },
+    {
+        "key": "qwen-max",
+        "provider": "通义千问",
+        "label": "通义千问 Max",
+        "model": "qwen-max",
+        "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "aliases": ["Qwen Max", "千问 Max"],
+    },
+    {
+        "key": "qwen-flash",
+        "provider": "通义千问",
+        "label": "通义千问 Flash",
+        "model": "qwen-flash",
+        "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "aliases": ["Qwen Flash", "千问 Flash"],
+    },
+    {
+        "key": "kimi-k3.1-pro",
+        "provider": "Kimi",
+        "label": "Kimi K3.1 Pro",
+        "model": "kimi-k3.1-pro",
+        "api_base": "https://api.moonshot.cn/v1",
+        "aliases": ["kimi-k3.1-pro"],
+    },
+    {
+        "key": "kimi-k3.1-pro-highspeed",
+        "provider": "Kimi",
+        "label": "Kimi K3.1 Pro 高速版",
+        "model": "kimi-k3.1-pro-highspeed",
+        "api_base": "https://api.moonshot.cn/v1",
+        "aliases": [],
+    },
+    {
+        "key": "glm-5.3",
+        "provider": "智谱 GLM",
+        "label": "GLM-5.3",
+        "model": "glm-5.3",
+        "api_base": "https://open.bigmodel.cn/api/paas/v4",
+        "aliases": ["智谱 GLM-5.3"],
+    },
+    {
+        "key": "glm-4.7",
+        "provider": "智谱 GLM",
+        "label": "GLM-4.7",
+        "model": "glm-4.7",
+        "api_base": "https://open.bigmodel.cn/api/paas/v4",
+        "aliases": ["智谱 GLM-4.7"],
+    },
+    {
+        "key": "doubao-seed-2-2-turbo",
+        "provider": "豆包（火山方舟）",
+        "label": "豆包 Seed 2.2 Turbo",
+        "model": "doubao-seed-2-2-turbo-261215",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "aliases": ["Doubao Seed 2.2 Turbo"],
+    },
+    {
+        "key": "doubao-seed-2-1-pro",
+        "provider": "豆包（火山方舟）",
+        "label": "豆包 Seed 2.1 Pro",
+        "model": "doubao-seed-2-1-pro-260915",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "aliases": ["Doubao Seed 2.1 Pro"],
+    },
+    {
+        "key": "gpt-6.2-sol",
+        "provider": "OpenAI",
+        "label": "GPT-6.2 Sol",
+        "model": "gpt-6.2-sol",
+        "api_base": "https://api.openai.com/v1",
+        "aliases": ["OpenAI GPT-6.2 Sol"],
+    },
+    {
+        "key": "gpt-6.3-astra",
+        "provider": "OpenAI",
+        "label": "GPT-6.3 Astra",
+        "model": "gpt-6.3-astra",
+        "api_base": "https://api.openai.com/v1",
+        "aliases": ["OpenAI GPT-6.3 Astra"],
+    },
+    {
+        "key": "gpt-5.6-luna",
+        "provider": "OpenAI",
+        "label": "GPT-5.6 Luna",
+        "model": "gpt-5.6-luna",
+        "api_base": "https://api.openai.com/v1",
+        "aliases": ["OpenAI GPT-5.6 Luna"],
+    },
+]
+
+
+def _normalize_model_name(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
+
+
+def find_model_preset(name_or_id: str) -> dict | None:
+    """按模型 ID / 展示名 / 别名匹配主流模型预设（用于旧配置迁移）。"""
+    target = _normalize_model_name(name_or_id)
+    if not target:
+        return None
+    for preset in MODEL_PRESETS:
+        candidates = [preset["key"], preset["model"], preset["label"], *preset.get("aliases", [])]
+        if any(_normalize_model_name(item) == target for item in candidates):
+            return preset
+    return None
+
+
 LLM_CONFIG = {
     "enabled": False,
     "api_base": os.environ.get("LLM_API_BASE", ""),
