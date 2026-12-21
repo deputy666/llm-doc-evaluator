@@ -958,6 +958,7 @@ class EvaluationWorker(QThread):
 
     succeeded = Signal(object)
     failed = Signal(str)
+    progress = Signal(str)
 
     def __init__(self, doc, llm_config: dict, parent: QWidget | None = None):
         super().__init__(parent)
@@ -966,7 +967,7 @@ class EvaluationWorker(QThread):
 
     def run(self) -> None:
         try:
-            result = evaluate(self.doc, self.llm_config)
+            result = evaluate(self.doc, self.llm_config, self.progress.emit)
             self.succeeded.emit(result)
         except Exception as exc:  # 解析/网络等异常统一反馈到界面
             self.failed.emit(str(exc))
@@ -1030,6 +1031,8 @@ class ResultPage(QWidget):
         self.result = None
         self.score_ring: ScoreRing | None = None
         self.engine_label: QLabel | None = None
+        self.coverage_label: QLabel | None = None
+        self.cache_label: QLabel | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1042,6 +1045,8 @@ class ResultPage(QWidget):
 
     def set_result(self, result, model_label: str = "") -> None:
         self.result = result
+        self.coverage_label = None
+        self.cache_label = None
         content = QWidget()
         content.setObjectName("resultContent")
         outer = QVBoxLayout(content)
@@ -1090,6 +1095,27 @@ class ResultPage(QWidget):
         meta.setObjectName("mutedLabel")
         meta.setWordWrap(True)
         info.addWidget(meta)
+
+        # 长文分段/截断提示（截断用警示色；完整分段用信息色）
+        if result.coverage_note:
+            notice = QLabel(result.coverage_note)
+            notice.setObjectName("coverageNotice")
+            notice.setProperty("level", "warn" if result.truncated else "info")
+            notice.setWordWrap(True)
+            self.coverage_label = notice
+            info.addWidget(notice)
+
+        # 提示词缓存命中情况（服务商返回 usage 时展示）
+        cache_total = result.cache_hit_tokens + result.cache_miss_tokens
+        if cache_total > 0:
+            rate = result.cache_hit_tokens / cache_total * 100
+            cache = QLabel(
+                f"提示词缓存命中：{rate:.0f}%（{result.cache_hit_tokens:,} / {cache_total:,} tokens）"
+            )
+            cache.setObjectName("mutedLabel")
+            cache.setWordWrap(True)
+            self.cache_label = cache
+            info.addWidget(cache)
 
         if result.strengths:
             s_label = QLabel("优势维度：" + "、".join(result.strengths))
@@ -1593,7 +1619,7 @@ class MainWindow(QMainWindow):
         else:
             self.tip_label.setText(
                 "支持 TXT、DOCX、PDF 三种格式，单个文件不超过 10MB。\n\n"
-                "选择的文件仅本地读取用于评估，可随时移除并重新选择。"
+                "长文档会自动分段完整评估并综合汇总；文件仅本地读取，可随时移除并重新选择。"
             )
             self.tip_chip.setText("当前：上传文件")
             self._on_file_changed()
@@ -1611,7 +1637,10 @@ class MainWindow(QMainWindow):
         count = len(text)
         self.text_page.count_label.setText(f"{count} 字")
         if count:
-            self._set_status(f"已输入 {count} 字，等待评估", "idle")
+            if count > config.PROMPT_CHUNK_CHARS:
+                self._set_status(f"已输入 {count} 字，将自动分段完整评估并汇总", "idle")
+            else:
+                self._set_status(f"已输入 {count} 字，等待评估", "idle")
         else:
             self._set_status("等待输入文本", "idle")
 
@@ -1673,7 +1702,12 @@ class MainWindow(QMainWindow):
         self._worker = EvaluationWorker(doc, llm_config, self)
         self._worker.succeeded.connect(self._on_eval_succeeded)
         self._worker.failed.connect(self._on_eval_failed)
+        self._worker.progress.connect(self._on_eval_progress)
         self._worker.start()
+
+    def _on_eval_progress(self, message: str) -> None:
+        if self._view == "workspace":
+            self._set_status(message, "info")
 
     def _restore_evaluate_button(self) -> None:
         self.evaluate_btn.setEnabled(True)
@@ -1981,6 +2015,21 @@ def build_stylesheet() -> str:
         font-weight: 600;
     }}
     QLabel#resultComment {{ font-size: 14px; color: #334155; }}
+    QLabel#coverageNotice {{
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 12px;
+    }}
+    QLabel#coverageNotice[level="info"] {{
+        background: #EAF2FF;
+        color: {PRIMARY_DARK};
+        border: 1px solid #CFE0FB;
+    }}
+    QLabel#coverageNotice[level="warn"] {{
+        background: #FFF7E6;
+        color: #B45309;
+        border: 1px solid #FDE3B0;
+    }}
     QLabel#dimScore {{ font-size: 22px; font-weight: 700; color: {PRIMARY}; }}
     QLabel#dimScoreUnit {{ font-size: 11px; color: #7B8CA3; }}
     QLabel#weightChip {{

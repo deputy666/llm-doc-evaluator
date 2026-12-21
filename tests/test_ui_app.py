@@ -380,7 +380,7 @@ class TestDesktopApp(unittest.TestCase):
 
         captured = {}
 
-        def fake_evaluate(doc, llm_config):
+        def fake_evaluate(doc, llm_config, progress=None):
             captured["doc"] = doc
             captured["cfg"] = llm_config
             return result_from_llm_response(doc, DEMO_LLM_JSON)
@@ -425,7 +425,7 @@ class TestDesktopApp(unittest.TestCase):
 
         captured = {}
 
-        def fake_evaluate(doc, llm_config):
+        def fake_evaluate(doc, llm_config, progress=None):
             captured["doc"] = doc
             captured["cfg"] = llm_config
             return result_from_llm_response(doc, DEMO_LLM_JSON)
@@ -438,6 +438,44 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(captured["doc"].filename, selected_name)
         self.assertEqual(captured["cfg"]["model"], "deepseek-flash")
         self.assertEqual(self.window.result_page.result.document.filename, selected_name)
+
+    def test_result_page_shows_truncation_warning_and_cache_stats(self):
+        doc = ui_app.parse_text_input("用于测试结果页提示的文档内容。")
+        result = result_from_llm_response(doc, DEMO_LLM_JSON)
+        result.truncated = True
+        result.chunk_count = 2
+        result.covered_chars = 100
+        result.coverage_note = "内容过长已截断：仅评估前 100 字（约 50%，全文 200 字）"
+        result.cache_hit_tokens = 812
+        result.cache_miss_tokens = 188
+        self.window.result_page.set_result(result, "DeepSeek 4.1 Flash")
+        self.app.processEvents()
+        notice = self.window.result_page.coverage_label
+        self.assertIsNotNone(notice)
+        self.assertEqual(notice.property("level"), "warn")
+        self.assertIn("已截断", notice.text())
+        cache = self.window.result_page.cache_label
+        self.assertIsNotNone(cache)
+        self.assertIn("81%", cache.text())
+        self.assertIn("812 / 1,000", cache.text())
+
+        # 长文完整分段（无截断）使用 info 提示，不再显示截断警示
+        result.truncated = False
+        result.covered_chars = 24000
+        result.coverage_note = "长文已分段完整评估：全文 24,000 字分为 4 段，逐段评估后综合汇总，无截断。"
+        self.window.result_page.set_result(result, "DeepSeek 4.1 Flash")
+        self.app.processEvents()
+        notice = self.window.result_page.coverage_label
+        self.assertIsNotNone(notice)
+        self.assertEqual(notice.property("level"), "info")
+        self.assertIn("无截断", notice.text())
+
+        # 普通短文档不显示覆盖提示与缓存信息（无 usage 时）
+        short_result = result_from_llm_response(doc, DEMO_LLM_JSON)
+        self.window.result_page.set_result(short_result, "DeepSeek 4.1 Flash")
+        self.app.processEvents()
+        self.assertIsNone(self.window.result_page.coverage_label)
+        self.assertIsNone(self.window.result_page.cache_label)
 
     def test_evaluate_failure_restores_button(self):
         self._add_api()

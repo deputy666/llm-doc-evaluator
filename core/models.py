@@ -57,6 +57,13 @@ class EvaluationResult:
     suggestions: List[str] = field(default_factory=list) # 改进建议
     engine: str = "llm"                      # 评估引擎：仅大模型 llm
     llm_raw_response: str = ""               # 大模型原始返回（便于审计）
+    # 长文覆盖与提示词缓存信息（用于界面提示与评估透明度）
+    chunk_count: int = 1                     # 实际评估的分段数（短文档为 1）
+    covered_chars: int = 0                   # 送入模型评估的字符数
+    truncated: bool = False                  # 是否因超限未完整评估
+    coverage_note: str = ""                  # 分段/截断提示（界面展示）
+    cache_hit_tokens: int = 0                # 提示词缓存命中 token 数
+    cache_miss_tokens: int = 0               # 提示词缓存未命中 token 数
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -69,4 +76,10 @@ class EvaluationResult:
             "weaknesses": self.weaknesses,
             "suggestions": self.suggestions,
             "engine": self.engine,
+            "chunk_count": self.chunk_count,
+            "covered_chars": self.covered_chars,
+            "truncated": self.truncated,
+            "coverage_note": self.coverage_note,
+            "cache_hit_tokens": self.cache_hit_tokens,
+            "cache_miss_tokens": self.cache_miss_tokens,
         }

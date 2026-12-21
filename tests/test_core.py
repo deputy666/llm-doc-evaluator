@@ -16,12 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import config
 from core import (
     LLMEvaluationError,
+    build_llm_prompt,
     evaluate,
     parse_text_input,
     result_from_llm_response,
 )
 from core.report import render_standalone_html, _radar_svg
-from core.document_parser import parse_upload
+from core.document_parser import parse_upload, _reflow_pdf_text
 
 
 def llm_content(scores=None):
@@ -55,8 +56,11 @@ class _FakeResponse:
         return False
 
 
-def _ok_response(content):
-    return _FakeResponse({"choices": [{"message": {"content": content}}]})
+def _ok_response(content, usage=None):
+    payload = {"choices": [{"message": {"content": content}}]}
+    if usage is not None:
+        payload["usage"] = usage
+    return _FakeResponse(payload)
 
 
 class TestParser(unittest.TestCase):
@@ -84,6 +88,24 @@ class TestParser(unittest.TestCase):
     def test_empty_text(self):
         with self.assertRaises(ValueError):
             parse_text_input("   \n  ")
+
+    def test_pdf_reflow_joins_broken_lines_and_drops_private_chars(self):
+        raw = (
+            "This sentence is espe-\n"
+            "cially long and wraps without\n"
+            "ending until here. Next sentence.\n"
+            "氮气吹扫浓缩仪通过加热与吹扫协同作用，\n"
+            "加快样品中溶剂的蒸发速率，实现浓缩。"
+        )
+        out = _reflow_pdf_text(raw)
+        self.assertIn("especially long and wraps without ending until here.", out)
+        self.assertNotIn("espe-", out)
+        self.assertIn("加快样品中溶剂的蒸发速率", out)
+
+        # 私有区字符（PDF 字体映射残留）在标准化时移除
+        doc = parse_text_input("正常文本\U001001b0继续")
+        self.assertNotIn("\U001001b0", doc.text)
+        self.assertIn("正常文本", doc.text)
 
 
 class TestLLMEvaluation(unittest.TestCase):
@@ -173,6 +195,135 @@ class TestLLMEvaluation(unittest.TestCase):
         self.assertEqual(len(data["dimensions"]), 6)
         self.assertEqual(data["engine"], "llm")
         self.assertNotIn("text", data["document"])
+        self.assertEqual(data["chunk_count"], 1)
+        self.assertFalse(data["truncated"])
+
+    def test_static_system_prompt_is_shared_and_marks_pdf_extraction(self):
+        from core.models import DocumentInfo
+
+        pdf_doc = DocumentInfo(
+            filename="paper.pdf",
+            source_type="pdf",
+            text="PDF 正文内容。" * 10,
+            char_count=80,
+            paragraph_count=1,
+        )
+        sys1, user1 = build_llm_prompt(self.good)
+        sys2, user2 = build_llm_prompt(pdf_doc)
+        # 不同文档共用同一段静态 system 提示词（可命中前缀缓存）
+        self.assertEqual(sys1, sys2)
+        self.assertGreater(len(sys1), 800)
+        self.assertIn("提取痕迹", sys1)
+        self.assertNotIn(self.good.text[:20], sys1)
+        self.assertIn("直接输入文本", user1)
+        self.assertIn("PDF 自动提取文本", user2)
+
+    def test_long_document_is_chunked_and_covers_full_text(self):
+        markers = ("ALPHA_MARK", "BETA_MARK", "GAMMA_MARK")
+        paragraphs = [
+            f"第{i}部分 {marker}\n" + "甲" * 700
+            for i, marker in enumerate(markers, 1)
+        ]
+        doc = parse_text_input("\n\n".join(paragraphs))
+        calls = []
+        progress = []
+        usage = {
+            "prompt_tokens": 2000,
+            "prompt_cache_hit_tokens": 1536,
+            "prompt_cache_miss_tokens": 464,
+        }
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(json.loads(req.data.decode("utf-8")))
+            return _ok_response(llm_content(), usage)
+
+        with mock.patch.object(config, "PROMPT_CHUNK_CHARS", 1000), mock.patch.object(
+            config, "MAX_PROMPT_CHUNKS", 24
+        ), mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(doc, self.config, progress=progress.append)
+
+        self.assertEqual(len(calls), 4)  # 3 个片段 + 1 次全文汇总
+        self.assertEqual(result.chunk_count, 3)
+        self.assertFalse(result.truncated)
+        self.assertEqual(result.covered_chars, len(doc.text))
+        self.assertIn("无截断", result.coverage_note)
+        self.assertIn("3 段", result.coverage_note)
+
+        # 所有片段都送入了模型（不是只送开头）
+        sent_chunks = "\n".join(c["messages"][1]["content"] for c in calls[:-1])
+        for marker in markers:
+            self.assertIn(marker, sent_chunks)
+        # 汇总提示词包含各片段评估结果
+        self.assertIn("各片段评估结果", calls[-1]["messages"][1]["content"])
+        # 所有请求共用相同 system 提示词，缓存命中 token 累加
+        self.assertEqual(len({c["messages"][0]["content"] for c in calls}), 1)
+        self.assertEqual(result.cache_hit_tokens, 1536 * 4)
+        self.assertEqual(result.cache_miss_tokens, 464 * 4)
+        self.assertTrue(any("第 1/3 段" in p for p in progress))
+        self.assertTrue(any("汇总" in p for p in progress))
+
+    def test_long_document_truncation_is_explicit(self):
+        paragraphs = [
+            f"第{i}段 " + "乙" * 700
+            for i in range(1, 5)
+        ]
+        doc = parse_text_input("\n\n".join(paragraphs))
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(json.loads(req.data.decode("utf-8")))
+            return _ok_response(llm_content())
+
+        with mock.patch.object(config, "PROMPT_CHUNK_CHARS", 1000), mock.patch.object(
+            config, "MAX_PROMPT_CHUNKS", 2
+        ), mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(doc, self.config)
+
+        self.assertEqual(len(calls), 3)  # 2 段 + 1 次汇总
+        self.assertTrue(result.truncated)
+        self.assertEqual(result.chunk_count, 2)
+        self.assertLess(result.covered_chars, len(doc.text))
+        self.assertIn("已截断", result.coverage_note)
+        self.assertIn("仅评估前", result.coverage_note)
+        self.assertIn("最多评估 2 段", result.coverage_note)
+        self.assertIn("已截断", calls[-1]["messages"][1]["content"])
+
+    def test_chunk_failure_reports_segment_index(self):
+        paragraphs = [
+            f"第{i}段 " + "丙" * 700
+            for i in range(1, 3)
+        ]
+        doc = parse_text_input("\n\n".join(paragraphs))
+        calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("network down")
+            return _ok_response(llm_content())
+
+        with mock.patch.object(config, "PROMPT_CHUNK_CHARS", 1000), mock.patch.object(
+            config, "MAX_PROMPT_CHUNKS", 24
+        ), mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(LLMEvaluationError) as ctx:
+                evaluate(doc, self.config)
+        self.assertIn("长文第 2/2 段评估失败", str(ctx.exception))
+
+    def test_prompt_cache_usage_supports_openai_cached_tokens(self):
+        payload = {
+            "choices": [{"message": {"content": llm_content()}}],
+            "usage": {
+                "prompt_tokens": 1000,
+                "prompt_tokens_details": {"cached_tokens": 768},
+            },
+        }
+        with mock.patch(
+            "core.evaluator.urllib.request.urlopen",
+            return_value=_FakeResponse(payload),
+        ):
+            result = evaluate(self.good, self.config)
+        self.assertEqual(result.cache_hit_tokens, 768)
+        self.assertEqual(result.cache_miss_tokens, 232)
 
     def test_missing_config_raises(self):
         with self.assertRaises(LLMEvaluationError):

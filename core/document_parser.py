@@ -11,6 +11,7 @@ document_parser.py
 
 import io
 import re
+import unicodedata
 from typing import Tuple
 
 from .models import DocumentInfo
@@ -59,34 +60,133 @@ def _parse_docx(raw: bytes) -> str:
     return text
 
 
-def _parse_pdf(raw: bytes) -> str:
-    """使用 pypdf 解析 pdf，提取各页文本。"""
-    try:
-        from pypdf import PdfReader
-    except ImportError as exc:
-        raise ValueError("缺少 pypdf 依赖，无法解析 pdf 文件。") from exc
+def _extract_pdf_pages(raw: bytes) -> Tuple[list, bool]:
+    """逐页提取 PDF 文本；大文件触发 pypdf 安全预算时放宽限额重试一次。"""
+    from pypdf import PdfReader
 
-    try:
-        reader = PdfReader(io.BytesIO(raw))
+    def extract(reader: PdfReader) -> list:
         parts = []
         for page in reader.pages:
             content = page.extract_text() or ""
             if content.strip():
                 parts.append(content.strip())
+        return parts
+
+    try:
+        return extract(PdfReader(io.BytesIO(raw))), False
+    except Exception as exc:
+        # pypdf 7.x 默认限制单内容流解析 token 数，部分大体积但正常的 PDF 会误触发；
+        # 对本地可信文档放宽预算重试一次，仍失败再向上报错。
+        if "maximum number of tokens" not in str(exc).lower():
+            raise
+        try:
+            from pypdf._configuration import apply_configuration
+        except Exception:
+            raise exc
+        with apply_configuration(stream_parsing_work_maximum_count=50_000_000):
+            return extract(PdfReader(io.BytesIO(raw))), True
+
+
+# 句末标点（允许跟引号/括号）与常见章节/图表标题起始
+_PDF_SENTENCE_END_RE = re.compile(r"[.!?。！？…][\"'”’)\]]*$")
+_PDF_HEADING_RE = re.compile(
+    r"^(?:[0-9０-９]+(?:\.[0-9０-９]+)*[\s　]+|"
+    r"第[一二三四五六七八九十0-9０-９]+[章节部分]|"
+    r"图\s*[0-9０-９]|表\s*[0-9０-９]|"
+    r"Fig(?:ure)?\.?\s*[0-9０-９]|Table\s*[0-9０-９]|"
+    r"References?$|Abstract$|Keywords?\s*[:：])"
+)
+
+
+def _reflow_pdf_text(text: str) -> str:
+    """整理 PDF 提取文本，减轻断行/断词对评分的影响。
+
+    - 去掉软连字符，合并英文行末连字符断词（espe-\\ncialy -> especially）；
+    - 合并被版面宽度拆开的句子行；遇到句末标点、标题或明显新段落时换行；
+    - 中文与中文拼接时不加空格，英文单词之间补一个空格。
+    """
+    text = text.replace("\u00ad", "")
+    out: list[str] = []
+    buf = ""
+    last_line = ""
+
+    def flush() -> None:
+        nonlocal buf
+        if buf.strip():
+            out.append(buf.strip())
+        buf = ""
+
+    for raw_line in text.split("\n"):
+        line = re.sub(r"[ \t]+", " ", raw_line).strip()
+        if not line:
+            flush()
+            out.append("")
+            last_line = ""
+            continue
+        if not buf:
+            buf = line
+            last_line = line
+            continue
+        # 英文单词被行末连字符拆开：去掉连字符直接拼接
+        if re.search(r"[A-Za-z]-$", buf) and re.match(r"[a-z]", line):
+            buf = buf[:-1] + line
+            last_line = line
+            continue
+        prev_ends_sentence = bool(_PDF_SENTENCE_END_RE.search(buf))
+        prev_heading = bool(_PDF_HEADING_RE.match(buf)) and len(buf) <= 60
+        next_heading = bool(_PDF_HEADING_RE.match(line)) and len(line) <= 60
+        # 英文短行（标题/作者行）之后若下一行以大写字母开头，通常另起一段
+        short_break = (
+            len(last_line) < 50
+            and bool(re.search(r"[A-Za-z]", last_line))
+            and line[:1].isupper()
+        )
+        if buf and buf[-1].isdigit() and line[:1].isupper():
+            short_break = True
+        # 中文作者行（含全角空格分隔的姓名）通常另起一段
+        if "\u3000" in line and len(line) < 80:
+            short_break = True
+        break_here = prev_ends_sentence or prev_heading or next_heading or short_break
+        if buf.endswith((",", "，", "、", ";", "；", ":")):
+            break_here = False
+        if break_here:
+            flush()
+            buf = line
+            last_line = line
+            continue
+        if re.search(r"[\u4e00-\u9fff]$", buf) and re.match(r"[\u4e00-\u9fff（(]", line):
+            buf += line
+        else:
+            buf += " " + line
+        last_line = line
+    flush()
+    return "\n".join(out)
+
+
+def _parse_pdf(raw: bytes) -> str:
+    """使用 pypdf 解析 pdf，提取各页文本并做断行整理。"""
+    try:
+        from pypdf import PdfReader  # noqa: F401
+    except ImportError as exc:
+        raise ValueError("缺少 pypdf 依赖，无法解析 pdf 文件。") from exc
+
+    try:
+        parts, _ = _extract_pdf_pages(raw)
     except Exception as exc:
         raise ValueError(f"pdf 文件解析失败：{exc}") from exc
 
-    # 用空行分隔页面，保证段落统计准确
     text = "\n\n".join(parts)
     if not text.strip():
         raise ValueError("pdf 文件中未提取到文本（可能是扫描件图片，需先做 OCR）。")
-    return text
+    return _reflow_pdf_text(text)
 
 
 def _normalize(text: str) -> str:
     """统一换行符、去除多余空白行，保留段落结构。"""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = text.replace("\x00", "")
+    text = text.replace("\x00", "").replace("\u00ad", "")
+    # 去掉 PDF 字体映射产生的私有区字符（无实际语义，只会干扰阅读与评分）
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Co")
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
     # 折叠连续空行（最多保留一个空行，用于段落分隔）
     result, blank = [], False

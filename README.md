@@ -14,10 +14,11 @@
 |---|---|
 | 蓝白简约桌面界面 | 无边框窗口 + 自绘蓝色标题栏（最小化 / 关闭），左上角切换输入方式，左下角齿轮进入内嵌设置页 |
 | 文本输入 | 直接粘贴或输入文档正文，实时字数统计 |
-| 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），仅校验格式与大小并直接从原路径读取，不复制保存副本 |
-| 在线模型评估 | 下拉选择内置主流模型预设（14 项），接口地址与模型 ID 自动匹配，只需填写对应 API Key；最新接入项用于评估 |
+| 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），仅校验格式与大小并直接从原路径读取；PDF 自动整理断行/断词并清理私有区字符 |
+| 长文分段评估 | 超过 24,000 字自动按段落/句子切分为多段，逐段评估后综合汇总（最多 24 段，约 57.6 万字）；仅超上限才截断，结果页明确显示完整分段或截断覆盖率提示 |
+| 在线模型评估 | 下拉选择内置主流模型预设（14 项），接口地址与模型 ID 自动匹配，只需填写对应 API Key；最新接入项用于评估；静态提示词置于 system 消息前缀以提升服务商前缀缓存命中率，并在结果页展示缓存命中率 |
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
-| 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议 |
+| 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议；附长文覆盖/截断提示与提示词缓存命中统计 |
 | API 隐私保护 | 配置仅保存在本机 `%APPDATA%\DocEvaluator\config.json`；API Key 经 Windows DPAPI 加密存储，界面只显示掩码、不写日志 |
 | 轻量启动器 | `文档评估系统.exe` 约 18KB，调用同目录 `launcher.py` 直接启动桌面软件 |
 
@@ -34,7 +35,7 @@ cd llm_doc_evaluator
 pip install -r requirements.txt -r requirements-ui.txt
 ```
 
-> 当前 `.venv` 已裁剪至约 95MB：卸载了已不用的 Flask 系依赖，并移除了 QML / Quick / Designer / SQL / 打印 / OpenGL / 翻译 / 元数据等本软件未使用的 Qt 组件，仅保留 QtCore / QtGui / QtWidgets 与必要插件。若删除该目录或后续要用其他 Qt 模块，按上面命令重建即可（或 `pip install --force-reinstall PySide6-Essentials` 恢复完整包）。
+> 当前 `.venv` 约 116MB：卸载了已不用的 Flask 系依赖，移除了 QML / Quick / Designer / SQL / 打印 / OpenGL / 翻译 / 元数据等未使用的 Qt 组件，仅保留 QtCore / QtGui / QtWidgets 与必要插件；新增 `fonttools`（约 21MB）以解析 PDF 内嵌 CFF/Type1 字体、消除 pypdf 告警。若删除该目录或后续要用其他 Qt 模块，按上面命令重建即可（或 `pip install --force-reinstall PySide6-Essentials` 恢复完整包）。
 
 2. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
 3. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
@@ -73,6 +74,9 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 - 添加后显示在「已接入模型 API」列表；设置页不设「默认评估模型」选择栏，最新接入的模型标记「使用中」并直接用于评估，删除后回退前一个模型。
 - 旧配置迁移：若旧本地配置里的模型展示名能匹配预设（如 `DeepSeek 4.1Flash`），启动时自动改为 `deepseek-flash` + `https://api.deepseek.com` 并保留原加密 Key；不匹配任何预设的旧条目会被跳过，需重新下拉选择并填写 Key。
 - 尚未评估时，工作区右侧不显示「评估维度」卡；首次评估成功后显示。
+- **长文分段评估**：单次请求最多送入 24,000 字符；超出时按段落/句子边界切分，逐段评估后再做一次全文综合汇总，保证全文覆盖。最多评估 24 段（约 57.6 万字）；只有超过该上限才会截断，并在结果中保留 `truncated=True` 与覆盖比例，界面以警示色显示「仅评估前 X 字（约 Y%）」。完整分段时显示「长文已分段完整评估……无截断」。
+- **提示词缓存**：角色、维度标准、评分原则、PDF 提取痕迹说明与输出格式全部固定在 system 提示词中，动态文档内容只放在 user 消息末尾，多次调用（包括同一长文的各分段）共享稳定前缀；解析 DeepSeek 的 `prompt_cache_hit_tokens` / OpenAI 的 `prompt_tokens_details.cached_tokens` 并在结果页展示缓存命中率。
+- **PDF 提取处理**：合并被版面拆开的英文断词与句子、清理私有区字符；大体积正常 PDF 若触发 pypdf 单流 token 安全预算会放宽限额重试一次；系统提示词要求区分原文缺陷与 PDF 提取痕迹，避免仅因提取断行扣减语言表达/格式规范分。
 - 未接入模型时点击「开始评估」会提示先选择模型并填写 API Key；网络、鉴权或返回格式异常时抛出错误并在界面显示「评估失败」，**不会回退本地评分**（软件只通过大模型评估，已删除本地启发式引擎）。
 - 评估时文档正文会发送至所选预设对应的服务商 API 地址。
 
@@ -107,23 +111,23 @@ llm_doc_evaluator/
 │   └── app.py                          # PySide6 主窗口、页面、控件、样式、预览导出
 ├── core/                               # 【功能层】大模型调用与其他功能
 │   ├── __init__.py
-│   ├── evaluator.py                    # 大模型调用与评分：提示词、HTTP 请求、JSON 解析、加权组装
-│   ├── document_parser.py              # TXT/DOCX/PDF 解析与编码兼容
+│   ├── evaluator.py                    # 大模型调用与评分：静态提示词/前缀缓存、长文分段与汇总、缓存用量统计
+│   ├── document_parser.py              # TXT/DOCX/PDF 解析、PDF 断行整理与大文件重试
 │   ├── uploads.py                      # 上传文件校验（格式与大小，不复制落盘）
 │   ├── model_store.py                  # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
-│   ├── config.py                       # 评估维度、权重、上传限制、14 项主流模型预设 MODEL_PRESETS
+│   ├── config.py                       # 评估维度、权重、上传限制、长文分段预算、14 项主流模型预设 MODEL_PRESETS
 │   ├── models.py                       # 数据结构（dataclass）
 │   └── report.py                       # 独立 HTML 报告与雷达图渲染（保留能力）
 ├── launcher.py                         # 启动入口：直接运行 ui.app
 ├── launcher.c                          # 轻量 exe 启动器源码（调用同目录 launcher.py）
 ├── 文档评估系统.exe                     # 编译产物（约 18KB）
-├── requirements.txt                    # 核心依赖（python-docx、pypdf）
+├── requirements.txt                    # 核心依赖（python-docx、pypdf、fonttools）
 ├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
 ├── prompts/
 │   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
 ├── tests/
-│   ├── test_core.py                    # 核心功能测试（14 项）
-│   ├── test_ui_app.py                  # 界面层测试（13 项）
+│   ├── test_core.py                    # 核心功能测试（20 项）
+│   ├── test_ui_app.py                  # 界面层测试（14 项）
 │   ├── test_model_store.py             # 本地加密存储测试（5 项）
 │   └── test_launcher.py                # 启动器检查（6 项）
 ├── sample/                             # 示例文档
@@ -140,7 +144,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 38 项测试：`test_core` 14 项、`test_ui_app` 13 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传校验（不复制副本、移除不删原文件）、主流模型预设选择与地址自动匹配、旧展示名迁移（`DeepSeek 4.1Flash` → `deepseek-flash`）、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 45 项测试：`test_core` 20 项、`test_ui_app` 14 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析（含 PDF 断行整理与私有区字符清理）、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传校验（不复制副本、移除不删原文件）、主流模型预设选择与地址自动匹配、旧展示名迁移（`DeepSeek 4.1Flash` → `deepseek-flash`）、长文分段完整覆盖与超限截断提示、静态提示词前缀与缓存用量统计（DeepSeek/OpenAI 字段）、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页覆盖/缓存提示展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 
