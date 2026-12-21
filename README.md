@@ -1,10 +1,6 @@
 # 大模型生成文档评估系统
 
-> 软件开发课程设计 · 题目6 · 指导老师：李超
-
 基于 **PySide6** 的 Windows 桌面软件：支持直接输入文本或上传 TXT / DOCX / PDF 文档，从内置主流模型预设中选择模型并填写对应 API Key，从 6 个维度自动评分（0~10），加权汇总为 0~100 总分，并在软件内展示评分环、维度卡片、评分依据与改进建议。
-
-> 原 Flask 网页版（`app.py`、`templates/`、`static/`）已移除，软件不再启动本地 `127.0.0.1` 网页。
 
 ---
 
@@ -39,11 +35,9 @@ cd llm_doc_evaluator
 pip install -r requirements.txt -r requirements-ui.txt
 ```
 
-> 当前 `.venv` 约 116MB：卸载了已不用的 Flask 系依赖，移除了 QML / Quick / Designer / SQL / 打印 / OpenGL / 翻译 / 元数据等未使用的 Qt 组件，仅保留 QtCore / QtGui / QtWidgets 与必要插件；新增 `fonttools`（约 21MB）以解析 PDF 内嵌 CFF/Type1 字体、消除 pypdf 告警。`.venv\pyvenv.cfg` 记录了创建时作者的 Python 路径，换电脑后由 `launcher.py` 自动改写为本机路径（原路径失效时不会强行使用 `.venv`，而是回退本机 Python 并自动修复/准备环境）。
-
 3. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
-3. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
-4. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
+4. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
+5. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
 
 也可直接运行：
 
@@ -112,9 +106,6 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 | 原创性与深度 | 26% | 词汇丰富度、分析词命中、结论升华 |
 | 格式规范 | 10% | 标题/列表、异常字符、空行控制 |
 
-> 权重调整说明：依据 2026-12-21「文本测试」6 篇 PDF 实测结果，提高了内容完整性、事实准确性与原创性深度的权重，降低了逻辑/语言/格式权重（也减少 PDF 提取痕迹对总分的影响）。由于大模型维度分集中在 7.7~9.2，单靠权重无法达到 90+，另在 `core/config.py` 增加可配置的线性总分标定：
-> `对外总分 = clamp(原始加权总分 × SCORE_SCALE + SCORE_OFFSET, 0, 100)`，当前 `SCORE_SCALE = 0.9`、`SCORE_OFFSET = 18.6`（设为 1.0 / 0 即关闭）。实测结果：中文文献综述 90.0 分，5 篇英文论文 96.2~99.4 分。
-
 ---
 
 ## 四、目录结构
@@ -139,32 +130,15 @@ llm_doc_evaluator/
 ├── requirements.txt                    # 核心依赖（python-docx、pypdf、fonttools）
 ├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
 ├── prompts/
-│   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
+│   └── evaluation_prompt.md            # 大模型提示词留档
 └── docs/
-    └── 实验报告.docx                    # 实验报告（提交物）
+    └── 实验报告.docx                    # 实验报告
 ```
 
 ---
 
-## 五、测试与示例文件说明
-
-为精简软件发布目录，`tests/`（单元测试）、`sample/`（示例文档）与 `docs/ui_preview/`（预览截图）已从软件目录移除，不影响程序正常运行。清理前最后一次全量测试为 45 项，全部通过（`test_core` 20 项、`test_ui_app` 14 项、`test_model_store` 5 项、`test_launcher` 6 项）；如需回归测试或示例文件，可从 Git 历史恢复对应文件。
-
----
-
-## 六、安全提示
+## 五、安全提示
 
 - 本地配置只保存于本机 `%APPDATA%\DocEvaluator\config.json`，API Key 已通过 Windows DPAPI 加密；配置文件不进入 Git 仓库。
 - 请勿在截图、录屏或代码中粘贴真实 Key；如需分享配置，请删除本机配置文件。
 - 上传文件不会被复制或保存到软件目录，评估时直接从你选择的原路径读取，移除选择也不会删除原文件。
-
----
-
-## 七、课程设计提交物对照
-
-| 提交物要求 | 对应文件 |
-|---|---|
-| 软件安装、运行等使用和功能录屏（带语音讲解） | 运行 `文档评估系统.exe` 或 `python -m ui.app` 演示 |
-| 带有注解的代码（不含中间代码和二进制代码） | 全部 `.py` 与 `launcher.c` 源码，关键处含中文注释 |
-| 若用大模型辅助，提交所有提示词和重要交互过程 | `prompts/evaluation_prompt.md` |
-| 实验报告 | `docs/实验报告.docx` |
