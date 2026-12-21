@@ -5,8 +5,8 @@ desktop_app.py
 
 功能：
     - 文本输入 / 上传文件（上传文件会复制保存到 uploads/ 目录）；
-    - 接入 core 解析与评估引擎，默认模型仅 DeepSeek Chat / 千问 Chat；
-    - API Key 仅保存在本次运行内存中，界面只显示掩码，不写文件、不打印日志；
+    - 接入 core 解析与评估引擎，不内置默认模型，模型 / API 地址 / Key 均由用户自行添加；
+    - 配置仅保存在本机，API Key 经 Windows DPAPI 加密后写入本地配置文件，界面只显示掩码；
     - 评估结果在软件内以评分环、维度卡片与改进建议展示。
 
 运行：
@@ -23,6 +23,7 @@ import shutil
 import math
 import sys
 import tempfile
+import uuid
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import (
@@ -60,6 +61,7 @@ from PySide6.QtWidgets import (
 
 import config
 from core import evaluate, evaluate_heuristic, parse_text_input, parse_upload
+from model_store import ModelConfigError, ModelStore
 
 PRIMARY = "#2563EB"
 PRIMARY_DARK = "#1D4ED8"
@@ -68,8 +70,6 @@ MUTED = "#64748B"
 ICON_IDLE = "#64748B"
 
 DIMENSIONS = [(d["name"], int(round(d["weight"] * 100))) for d in config.DIMENSIONS]
-LLM_PROVIDERS = config.LLM_PROVIDERS
-MODELS = [p["label"] for p in LLM_PROVIDERS]
 UPLOAD_DIR = config.UPLOAD_FOLDER
 MASKED_KEY = "••••••••••••"
 
@@ -526,7 +526,7 @@ class TextPage(QWidget):
         bottom.setContentsMargins(2, 0, 2, 0)
         self.count_label = QLabel("0 字")
         self.count_label.setObjectName("mutedLabel")
-        tip = QLabel("仅界面演示，不读取真实评估结果")
+        tip = QLabel("内容仅用于本次评估，不会写入评估记录")
         tip.setObjectName("mutedLabel")
         bottom.addWidget(self.count_label)
         bottom.addStretch(1)
@@ -649,25 +649,23 @@ class UploadPage(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# 设置页：模型选择 + API 接入/删除（API Key 仅内存保存并显示掩码）
+# 设置页：自建模型 API 列表 + 默认模型选择（仅保存在本机，API Key 加密）
 # ---------------------------------------------------------------------------
 class ApiRow(QFrame):
     def __init__(
         self,
-        provider_key: str,
-        label: str,
-        api_base: str,
+        entry_id: str,
         model: str,
+        api_base: str,
         api_key: str,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("apiRow")
         self.setFixedHeight(60)
-        self.provider_key = provider_key
-        self.label = label
-        self.api_base = api_base
+        self.entry_id = entry_id
         self.model = model
+        self.api_base = api_base
         self._api_key = api_key
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 8, 8, 8)
@@ -676,7 +674,7 @@ class ApiRow(QFrame):
         info = QVBoxLayout()
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(2)
-        title = QLabel(label)
+        title = QLabel(model)
         title.setObjectName("apiName")
         meta = QLabel(f"{api_base}  ·  {MASKED_KEY}")
         meta.setObjectName("apiMeta")
@@ -694,19 +692,21 @@ class ApiRow(QFrame):
         self.delete_btn.setIcon(make_icon("trash", "#94A3B8", 18))
         self.delete_btn.setFixedSize(34, 34)
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.delete_btn.setToolTip("移除该 API")
+        self.delete_btn.setToolTip("移除该模型")
         row.addWidget(self.delete_btn)
 
 
 class SettingsPage(QWidget):
-    """内嵌设置页：默认模型与 API 接入（当前窗口内切换，API Key 仅内存保存）。"""
+    """内嵌设置页：用户自行添加模型 API，API Key 加密保存在本机。"""
 
     modelChanged = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, store: ModelStore | None = None):
         super().__init__(parent)
         self.setObjectName("settingsPage")
+        self.store = store or ModelStore()
         self.api_rows: list[ApiRow] = []
+        self._loading = True
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -724,13 +724,13 @@ class SettingsPage(QWidget):
         section.setObjectName("sectionTitle")
         ll.addWidget(section)
         ll.addSpacing(4)
-        model_sub = QLabel("默认在线评估模型：DeepSeek Chat 或千问 Chat，调用前需先在下方接入对应 API。")
+        model_sub = QLabel("从下方已接入的模型中选择当前评估使用的模型；模型与 API 均由你自行添加。")
         model_sub.setObjectName("mutedLabel")
         model_sub.setWordWrap(True)
         ll.addWidget(model_sub)
         ll.addSpacing(10)
         self.model_combo = StyledComboBox()
-        self.model_combo.addItems(MODELS)
+        self.model_combo.setPlaceholderText("尚未接入模型")
         self.model_combo.setFixedHeight(42)
         self.model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
@@ -745,14 +745,14 @@ class SettingsPage(QWidget):
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        api_title = QLabel("已接入 API")
+        api_title = QLabel("已接入模型 API")
         api_title.setObjectName("sectionTitle")
         self.api_count_label = QLabel()
         self.api_count_label.setObjectName("mutedLabel")
         header.addWidget(api_title)
         header.addWidget(self.api_count_label)
         header.addStretch(1)
-        header_hint = QLabel("仅本次运行有效")
+        header_hint = QLabel("仅保存在本机")
         header_hint.setObjectName("mutedLabel")
         header.addWidget(header_hint)
         ll.addLayout(header)
@@ -774,7 +774,7 @@ class SettingsPage(QWidget):
         ll.addWidget(scroll, 1)
         ll.addSpacing(12)
 
-        footer_hint = QLabel("API Key 仅保存在内存中，关闭软件即清除；界面只显示掩码。")
+        footer_hint = QLabel("配置仅保存在本机，API Key 经系统加密后写入本地配置文件，界面只显示掩码。")
         footer_hint.setObjectName("mutedLabel")
         footer_hint.setWordWrap(True)
         ll.addWidget(footer_hint)
@@ -794,35 +794,30 @@ class SettingsPage(QWidget):
         fl.setContentsMargins(20, 18, 20, 18)
         fl.setSpacing(0)
 
-        form_title = QLabel("添加 API 接入")
+        form_title = QLabel("添加模型 API")
         form_title.setObjectName("cardTitle")
         fl.addWidget(form_title)
         fl.addSpacing(4)
-        form_sub = QLabel("填写以下信息，将新接口加入左侧列表；API Key 只保留在本次运行内存中。")
+        form_sub = QLabel("模型名称、API 地址与 Key 均由你自行填写，接入后加密保存在本机。")
         form_sub.setObjectName("mutedLabel")
         form_sub.setWordWrap(True)
         fl.addWidget(form_sub)
         fl.addSpacing(14)
 
-        provider_label = QLabel("适用模型")
-        provider_label.setObjectName("fieldLabel")
-        fl.addWidget(provider_label)
+        model_label = QLabel("模型名称")
+        model_label.setObjectName("fieldLabel")
+        fl.addWidget(model_label)
         fl.addSpacing(6)
-        self.api_model_combo = StyledComboBox()
-        self.api_model_combo.addItems(MODELS)
-        self.api_model_combo.setFixedHeight(38)
-        self.api_model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.api_model_combo.currentIndexChanged.connect(self._on_api_model_changed)
-        fl.addWidget(self.api_model_combo)
+        self.model_edit = QLineEdit()
+        self.model_edit.setFixedHeight(38)
+        fl.addWidget(self.model_edit)
         fl.addSpacing(12)
 
-        base_label = QLabel("API Base")
+        base_label = QLabel("API 地址")
         base_label.setObjectName("fieldLabel")
         fl.addWidget(base_label)
         fl.addSpacing(6)
         self.base_edit = QLineEdit()
-        self.base_edit.setPlaceholderText("https://api.example.com/v1")
-        self.base_edit.setText(LLM_PROVIDERS[0]["api_base"])
         self.base_edit.setFixedHeight(38)
         fl.addWidget(self.base_edit)
         fl.addSpacing(12)
@@ -838,7 +833,7 @@ class SettingsPage(QWidget):
         fl.addWidget(self.key_edit)
         fl.addSpacing(10)
 
-        self.form_hint = QLabel("API Key 仅用于本次运行，不写入磁盘")
+        self.form_hint = QLabel("配置仅保存在本机")
         self.form_hint.setObjectName("formHint")
         self.form_hint.setWordWrap(True)
         self.form_hint.setMinimumHeight(18)
@@ -871,8 +866,8 @@ class SettingsPage(QWidget):
         info_top.addStretch(1)
         il.addLayout(info_top)
         info_text = QLabel(
-            "API Key 只保存在内存中，不在界面明文显示，也不会写入日志或项目文件。"
-            "评估时文档内容会发送至所选模型服务商用于评分，请勿接入来源不明的接口。"
+            "模型、API 地址与 API Key 只保存在本机配置文件，API Key 经 Windows 系统加密；"
+            "界面只显示掩码，不写入日志。评估时文档内容会发送至你添加的 API 地址。"
         )
         info_text.setObjectName("tipText")
         info_text.setWordWrap(True)
@@ -885,43 +880,91 @@ class SettingsPage(QWidget):
         right.addStretch(1)
         root.addWidget(right_wrap)
 
-        self.empty_label = QLabel("暂未接入 API，可在右侧添加")
+        self.empty_label = QLabel("暂未接入模型，可在右侧添加")
         self.empty_label.setObjectName("mutedLabel")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._load_from_store()
+        self._loading = False
+
+    # -- 本地模型配置读写（API Key 经 DPAPI 加密保存在本机） -----------------
+    def _load_from_store(self) -> None:
+        entries, selected_id = self.store.load()
+        for entry in entries:
+            self._append_api_row(
+                entry["id"], entry["model"], entry["api_base"], entry["api_key"]
+            )
         self._refresh_api_state()
+        self._rebuild_model_combo(selected_id)
 
-    # -- 模型与 API 列表操作（API Key 仅保存在内存中） ----------------------
-    def selected_provider(self) -> dict:
-        return LLM_PROVIDERS[self.model_combo.currentIndex()]
-
-    def _on_model_changed(self, index: int) -> None:
-        if 0 <= index < len(LLM_PROVIDERS):
-            self.modelChanged.emit(LLM_PROVIDERS[index]["label"])
-
-    def _on_api_model_changed(self, index: int) -> None:
-        if 0 <= index < len(LLM_PROVIDERS):
-            self.base_edit.setText(LLM_PROVIDERS[index]["api_base"])
-
-    def get_llm_config(self) -> dict | None:
-        """返回当前默认模型对应的 API 配置；未接入对应 API 时返回 None。"""
-        provider = self.selected_provider()
-        for row in self.api_rows:
-            if row.provider_key == provider["key"]:
-                return {
-                    "enabled": True,
-                    "label": provider["label"],
-                    "api_base": row.api_base,
-                    "api_key": row._api_key,
-                    "model": row.model,
-                    "timeout": config.LLM_CONFIG["timeout"],
-                    "temperature": config.LLM_CONFIG["temperature"],
-                }
+    def selected_entry(self) -> ApiRow | None:
+        index = self.model_combo.currentIndex()
+        if 0 <= index < len(self.api_rows):
+            return self.api_rows[index]
         return None
 
+    def current_model_label(self) -> str:
+        row = self.selected_entry()
+        return row.model if row else ""
+
+    def _rebuild_model_combo(self, preferred_id: str | None = None) -> None:
+        current = self.selected_entry()
+        target_id = preferred_id or (current.entry_id if current else None)
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        for row in self.api_rows:
+            self.model_combo.addItem(row.model, row.entry_id)
+        index = next((i for i, row in enumerate(self.api_rows) if row.entry_id == target_id), -1)
+        if index == -1 and self.api_rows:
+            index = len(self.api_rows) - 1
+        self.model_combo.setCurrentIndex(index)
+        self.model_combo.blockSignals(False)
+
+    def _on_model_changed(self, index: int) -> None:
+        if self._loading:
+            return
+        self._persist()
+        self._emit_model()
+
+    def _emit_model(self) -> None:
+        self.modelChanged.emit(self.current_model_label())
+
+    def _persist(self) -> bool:
+        entries = [
+            {
+                "id": row.entry_id,
+                "model": row.model,
+                "api_base": row.api_base,
+                "api_key": row._api_key,
+            }
+            for row in self.api_rows
+        ]
+        row = self.selected_entry()
+        try:
+            self.store.save(entries, row.entry_id if row else None)
+            return True
+        except (ModelConfigError, OSError) as exc:
+            self.form_hint.setText(f"本地保存失败：{exc}")
+            return False
+
+    def get_llm_config(self) -> dict | None:
+        """返回当前选中模型的 API 配置；尚未接入任何模型时返回 None。"""
+        row = self.selected_entry()
+        if row is None:
+            return None
+        return {
+            "enabled": True,
+            "label": row.model,
+            "api_base": row.api_base,
+            "api_key": row._api_key,
+            "model": row.model,
+            "timeout": config.LLM_CONFIG["timeout"],
+            "temperature": config.LLM_CONFIG["temperature"],
+        }
+
     def _append_api_row(
-        self, provider_key: str, label: str, base: str, model: str, api_key: str
+        self, entry_id: str, model: str, api_base: str, api_key: str
     ) -> ApiRow:
-        row = ApiRow(provider_key, label, base, model, api_key)
+        row = ApiRow(entry_id, model, api_base, api_key)
         row.delete_btn.clicked.connect(lambda checked=False, r=row: self._remove_api_row(r))
         self.api_rows.append(row)
         empty_index = self.api_layout.indexOf(self.empty_label)
@@ -931,14 +974,20 @@ class SettingsPage(QWidget):
             self.api_layout.addWidget(row)
         return row
 
+    def _sync_after_change(self, preferred_id: str | None = None) -> None:
+        self._rebuild_model_combo(preferred_id)
+        self._refresh_api_state()
+        self._persist()
+        self._emit_model()
+
     def _remove_api_row(self, row: ApiRow) -> None:
         if row in self.api_rows:
             self.api_rows.remove(row)
             self.api_layout.removeWidget(row)
             row.setParent(None)
             row.deleteLater()
-        self._refresh_api_state()
-        self.form_hint.setText("已移除该 API")
+        self._sync_after_change()
+        self.form_hint.setText("已移除该模型")
 
     def _refresh_api_state(self) -> None:
         count = len(self.api_rows)
@@ -951,19 +1000,20 @@ class SettingsPage(QWidget):
             self.empty_label.setVisible(False)
 
     def _on_add_api(self) -> None:
-        provider = LLM_PROVIDERS[self.api_model_combo.currentIndex()]
+        model = self.model_edit.text().strip()
         base = self.base_edit.text().strip()
         key = self.key_edit.text().strip()
-        if not base or not key:
-            self.form_hint.setText("请填写 API Base 与 API Key")
+        if not model or not base or not key:
+            self.form_hint.setText("请填写模型名称、API 地址与 API Key")
             return
-        row = self._append_api_row(
-            provider["key"], provider["label"], base, provider["model"], key
-        )
-        self._refresh_api_state()
-        self.base_edit.setText(provider["api_base"])
+        entry_id = uuid.uuid4().hex[:12]
+        row = self._append_api_row(entry_id, model, base, key)
+        self._sync_after_change(entry_id)
+        self.model_edit.clear()
+        self.base_edit.clear()
         self.key_edit.clear()
-        self.form_hint.setText(f"已接入「{provider['label']}」，仅本次运行有效")
+        if not self.form_hint.text().startswith("本地保存失败"):
+            self.form_hint.setText(f"已接入「{model}」，已加密保存到本机")
         self.api_scroll.ensureWidgetVisible(row)
 
 
@@ -1336,7 +1386,7 @@ class MainWindow(QMainWindow):
         ),
     ]
 
-    def __init__(self, upload_dir: str | None = None) -> None:
+    def __init__(self, upload_dir: str | None = None, config_path: str | None = None) -> None:
         super().__init__()
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle("文档评估系统")
@@ -1347,6 +1397,7 @@ class MainWindow(QMainWindow):
         self._upload_dir = upload_dir
         self._worker: EvaluationWorker | None = None
         self._pending_model_label = ""
+        self.model_store = ModelStore(config_path)
 
         root = QWidget()
         root.setObjectName("rootWidget")
@@ -1437,7 +1488,7 @@ class MainWindow(QMainWindow):
         title_box.addWidget(self.subtitle_label)
         header.addLayout(title_box)
         header.addStretch(1)
-        self.badge = QLabel("当前模型：DeepSeek Chat")
+        self.badge = QLabel("当前模型：未接入")
         self.badge.setObjectName("badge")
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1506,7 +1557,7 @@ class MainWindow(QMainWindow):
         self.body_stack.addWidget(workspace)
 
         # --- 内嵌设置页与评估结果页（同一窗口内切换，不弹窗）---
-        self.settings_page = SettingsPage()
+        self.settings_page = SettingsPage(store=self.model_store)
         self.body_stack.addWidget(self.settings_page)
         self.result_page = ResultPage()
         self.body_stack.addWidget(self.result_page)
@@ -1648,7 +1699,7 @@ class MainWindow(QMainWindow):
 
     def _on_model_changed(self, label: str) -> None:
         if self._view == "workspace":
-            self.badge.setText(f"当前模型：{label}")
+            self.badge.setText(f"当前模型：{label}" if label else "当前模型：未接入")
 
     def _prepare_document(self):
         """根据当前模式构建 DocumentInfo；校验失败时提示并返回 None。"""
@@ -1682,8 +1733,7 @@ class MainWindow(QMainWindow):
             return
         llm_config = self.settings_page.get_llm_config()
         if llm_config is None:
-            provider = self.settings_page.selected_provider()
-            self._set_status(f"请先在设置中接入「{provider['label']}」的 API Key", "warn")
+            self._set_status("请先在设置中添加模型 API 后再开始评估", "warn")
             return
 
         self._pending_model_label = llm_config["label"]
@@ -1734,7 +1784,8 @@ class MainWindow(QMainWindow):
         self.body_stack.setCurrentIndex(0)
         self.settings_btn.set_active(False)
         self.badge.setVisible(True)
-        self.badge.setText(f"当前模型：{self.settings_page.selected_provider()['label']}")
+        model_label = self.settings_page.current_model_label()
+        self.badge.setText(f"当前模型：{model_label}" if model_label else "当前模型：未接入")
         self.back_btn.setVisible(False)
         title, subtitle = self.MODE_INFO[self._mode]
         self.title_label.setText(title)
@@ -1748,7 +1799,7 @@ class MainWindow(QMainWindow):
         self.back_btn.setVisible(True)
         self.back_btn.setText("返回评估")
         self.title_label.setText("设置")
-        self.subtitle_label.setText("管理默认评估模型与 API 接入，API Key 仅保存在本次运行内存中")
+        self.subtitle_label.setText("自行添加模型 API，配置仅保存在本机，API Key 加密存储")
         return self.settings_page
 
 
@@ -2038,7 +2089,10 @@ def export_previews(out_dir: str) -> list[str]:
     app = create_app(sys.argv[:1])
     os.makedirs(out_dir, exist_ok=True)
     tmp_upload = tempfile.mkdtemp(prefix="doc_eval_preview_")
-    window = MainWindow(upload_dir=tmp_upload)
+    window = MainWindow(
+        upload_dir=tmp_upload,
+        config_path=os.path.join(tmp_upload, "config.json"),
+    )
     window.show()
     for _ in range(6):
         app.processEvents()

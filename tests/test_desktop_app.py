@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""桌面软件测试：模式切换、上传落盘、模型预设、API 内存管理、真实评估流程与结果页。"""
+"""桌面软件测试：模式切换、上传落盘、自建模型 API、本机加密存储、真实评估流程与结果页。"""
 
 import importlib.util
 import os
@@ -23,6 +23,7 @@ if HAS_PYSIDE6:
 
     import desktop_app  # noqa: E402
     from core import evaluate_heuristic  # noqa: E402
+    from model_store import ModelStore  # noqa: E402
 
 
 SAMPLE_DOC = os.path.join(ROOT, "sample", "样本文档_良好.txt")
@@ -37,7 +38,10 @@ class TestDesktopApp(unittest.TestCase):
 
     def setUp(self):
         self.upload_dir = tempfile.mkdtemp(prefix="doc_eval_test_")
-        self.window = desktop_app.MainWindow(upload_dir=self.upload_dir)
+        self.config_path = os.path.join(self.upload_dir, "config.json")
+        self.window = desktop_app.MainWindow(
+            upload_dir=self.upload_dir, config_path=self.config_path
+        )
         self.window.show()
         self.app.processEvents()
 
@@ -50,9 +54,15 @@ class TestDesktopApp(unittest.TestCase):
         shutil.rmtree(self.upload_dir, ignore_errors=True)
 
     # -- helpers ------------------------------------------------------------
-    def _add_api(self, key: str = TEST_KEY, provider_index: int = 0):
+    def _add_api(
+        self,
+        model: str = "my-chat-model",
+        base: str = "https://api.example.com/v1",
+        key: str = TEST_KEY,
+    ):
         page = self.window.open_settings()
-        page.api_model_combo.setCurrentIndex(provider_index)
+        page.model_edit.setText(model)
+        page.base_edit.setText(base)
         page.key_edit.setText(key)
         page.add_btn.click()
         self.app.processEvents()
@@ -92,7 +102,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.stack.currentIndex(), 0)
         self.assertEqual(self.window.body_stack.currentIndex(), 0)
         self.assertEqual(self.window.title_label.text(), "文本输入")
-        self.assertEqual(self.window.badge.text(), "当前模型：DeepSeek Chat")
+        self.assertEqual(self.window.badge.text(), "当前模型：未接入")
         self.assertTrue(self.window.settings_btn.isVisible())
         self.assertFalse(self.window.back_btn.isVisible())
 
@@ -106,19 +116,20 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.stack.currentIndex(), 0)
         self.assertEqual(self.window.title_label.text(), "文本输入")
 
-    def test_default_models_only_deepseek_and_qwen(self):
+    def test_no_default_models_and_only_key_has_placeholder(self):
         page = self.window.open_settings()
-        models = [page.model_combo.itemText(i) for i in range(page.model_combo.count())]
-        self.assertEqual(models, ["DeepSeek Chat", "千问 Chat"])
-        api_models = [page.api_model_combo.itemText(i) for i in range(page.api_model_combo.count())]
-        self.assertEqual(api_models, ["DeepSeek Chat", "千问 Chat"])
-
-        page.model_combo.setCurrentIndex(1)
-        self.assertEqual(page.selected_provider()["key"], "qwen")
-        page.api_model_combo.setCurrentIndex(1)
-        self.assertEqual(page.base_edit.text(), "https://dashscope.aliyuncs.com/compatible-mode/v1")
-        self.window.show_workspace()
-        self.assertEqual(self.window.badge.text(), "当前模型：千问 Chat")
+        self.assertEqual(page.model_combo.count(), 0)
+        self.assertEqual(page.model_combo.currentIndex(), -1)
+        self.assertEqual(page.model_combo.placeholderText(), "尚未接入模型")
+        self.assertFalse(hasattr(page, "api_model_combo"))
+        self.assertEqual(page.model_edit.text(), "")
+        self.assertEqual(page.base_edit.text(), "")
+        self.assertEqual(page.key_edit.text(), "")
+        self.assertEqual(page.model_edit.placeholderText(), "")
+        self.assertEqual(page.base_edit.placeholderText(), "")
+        self.assertEqual(page.key_edit.placeholderText(), "YOUR_API_KEY")
+        self.assertTrue(page.empty_label.isVisible())
+        self.assertIsNone(page.get_llm_config())
 
     def test_text_input_count_and_missing_api_warning(self):
         editor = self.window.text_page.editor
@@ -131,12 +142,11 @@ class TestDesktopApp(unittest.TestCase):
 
         self.window.evaluate_btn.click()
         self.app.processEvents()
-        self.assertIn("请先在设置中接入", self.window.status_label.text())
-        self.assertIn("DeepSeek Chat", self.window.status_label.text())
+        self.assertIn("请先在设置中添加模型 API", self.window.status_label.text())
         self.assertEqual(self.window._view, "workspace")
         self.assertTrue(self.window.evaluate_btn.isEnabled())
 
-    def test_settings_inline_add_delete_api_masks_key(self):
+    def test_settings_add_delete_custom_api_and_persist_encrypted(self):
         page = self.window.open_settings()
         self.app.processEvents()
         self.assertEqual(self.window._view, "settings")
@@ -146,51 +156,105 @@ class TestDesktopApp(unittest.TestCase):
         self.assertFalse(self.window.badge.isVisible())
         self.assertTrue(self.window.back_btn.isVisible())
         self.assertTrue(self.window.settings_btn._active)
-        self.assertEqual(len(page.api_rows), 0)
-        self.assertTrue(page.empty_label.isVisible())
 
-        # 缺字段校验
+        # 三个字段都必填
         page.add_btn.click()
-        self.assertIn("请填写", page.form_hint.text())
+        self.assertIn("请填写模型名称、API 地址与 API Key", page.form_hint.text())
         self.assertEqual(len(page.api_rows), 0)
 
-        # 接入 DeepSeek API
+        page.model_edit.setText("my-chat")
+        page.base_edit.setText("https://my.api/v1")
+        page.add_btn.click()
+        self.assertEqual(len(page.api_rows), 0)
+        self.assertIn("API Key", page.form_hint.text())
+
         page.key_edit.setText(TEST_KEY)
         page.add_btn.click()
         self.app.processEvents()
         self.assertEqual(len(page.api_rows), 1)
         self.assertIn("已接入", page.form_hint.text())
+        self.assertEqual(page.model_edit.text(), "")
+        self.assertEqual(page.base_edit.text(), "")
         self.assertEqual(page.key_edit.text(), "")
         self.assertEqual(page.api_count_label.text(), "· 1 个")
-        self.assertEqual(page.api_rows[0].label, "DeepSeek Chat")
-        self.assertIn(desktop_app.MASKED_KEY, page.api_rows[0].findChild(QLabel, "apiMeta").text())
+        row = page.api_rows[0]
+        self.assertEqual(row.model, "my-chat")
+        self.assertEqual(row.api_base, "https://my.api/v1")
+        self.assertEqual(row._api_key, TEST_KEY)
+        self.assertIn(desktop_app.MASKED_KEY, row.findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
-        self.assertEqual(page.api_rows[0]._api_key, TEST_KEY)
+        self.assertEqual(page.model_combo.count(), 1)
+        self.assertEqual(page.model_combo.currentText(), "my-chat")
 
         cfg = page.get_llm_config()
-        self.assertIsNotNone(cfg)
-        self.assertTrue(cfg["enabled"])
-        self.assertEqual(cfg["model"], "deepseek-chat")
-        self.assertEqual(cfg["api_base"], "https://api.deepseek.com/v1")
+        self.assertEqual(cfg["model"], "my-chat")
+        self.assertEqual(cfg["label"], "my-chat")
+        self.assertEqual(cfg["api_base"], "https://my.api/v1")
         self.assertEqual(cfg["api_key"], TEST_KEY)
-        self.assertEqual(cfg["label"], "DeepSeek Chat")
+        self.assertTrue(cfg["enabled"])
 
-        # 切换到千问 Chat 后，未接入对应 API 时返回 None
-        page.model_combo.setCurrentIndex(1)
-        self.assertIsNone(page.get_llm_config())
-        page.api_model_combo.setCurrentIndex(1)
-        page.key_edit.setText("sk-qwen-test-999")
+        # 配置已保存到本机且 Key 为加密字段，不含明文
+        self.assertTrue(os.path.isfile(self.config_path))
+        with open(self.config_path, "r", encoding="utf-8") as handle:
+            raw_config = handle.read()
+        self.assertNotIn(TEST_KEY, raw_config)
+        self.assertIn("api_key_enc", raw_config)
+        stored_entries, stored_selected = ModelStore(self.config_path).load()
+        self.assertEqual(stored_entries[0]["model"], "my-chat")
+        self.assertEqual(stored_entries[0]["api_key"], TEST_KEY)
+        self.assertEqual(stored_selected, row.entry_id)
+
+        # 添加第二个自定义模型并自动选为当前默认模型
+        page.model_edit.setText("another-model")
+        page.base_edit.setText("http://localhost:8000/v1")
+        page.key_edit.setText("sk-second-999")
         page.add_btn.click()
         self.assertEqual(len(page.api_rows), 2)
-        self.assertEqual(page.api_rows[1].label, "千问 Chat")
-        self.assertEqual(page.get_llm_config()["model"], "qwen-plus")
+        self.assertEqual(page.model_combo.count(), 2)
+        self.assertEqual(page.model_combo.currentText(), "another-model")
+        self.assertEqual(page.get_llm_config()["model"], "another-model")
+        self.assertNotIn("sk-second-999", self._all_label_texts(page))
 
-        # 删除后回到空态
+        # 切换默认模型会更新选中项并持久化
+        page.model_combo.setCurrentIndex(0)
+        self.assertEqual(page.get_llm_config()["model"], "my-chat")
+        self.assertEqual(ModelStore(self.config_path).load()[1], page.api_rows[0].entry_id)
+
+        # 删除后列表、下拉与本地文件同步
         page._remove_api_row(page.api_rows[0])
+        self.assertEqual(len(page.api_rows), 1)
+        self.assertEqual(page.model_combo.count(), 1)
+        self.assertEqual(page.model_combo.currentText(), "another-model")
         page._remove_api_row(page.api_rows[0])
         self.assertEqual(len(page.api_rows), 0)
+        self.assertEqual(page.model_combo.count(), 0)
+        self.assertEqual(page.model_combo.currentIndex(), -1)
         self.assertTrue(page.empty_label.isVisible())
         self.assertEqual(page.api_count_label.text(), "· 0 个")
+        self.assertIsNone(page.get_llm_config())
+        entries, selected = ModelStore(self.config_path).load()
+        self.assertEqual(entries, [])
+        self.assertIsNone(selected)
+
+    def test_restart_restores_models_and_key_from_local_store(self):
+        self._add_api(model="persist-chat", base="https://persist.example/v1", key=TEST_KEY)
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+        self.window = desktop_app.MainWindow(
+            upload_dir=self.upload_dir, config_path=self.config_path
+        )
+        self.window.show()
+        self.app.processEvents()
+        self.assertEqual(self.window.badge.text(), "当前模型：persist-chat")
+        page = self.window.open_settings()
+        self.assertEqual(len(page.api_rows), 1)
+        self.assertEqual(page.api_rows[0].model, "persist-chat")
+        self.assertEqual(page.api_rows[0]._api_key, TEST_KEY)
+        self.assertEqual(page.model_combo.currentText(), "persist-chat")
+        self.assertIn(desktop_app.MASKED_KEY, page.api_rows[0].findChild(QLabel, "apiMeta").text())
+        self.assertNotIn(TEST_KEY, self._all_label_texts(page))
 
     def test_gear_toggles_and_keeps_input(self):
         self.window.set_mode(0)
@@ -245,7 +309,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertIsNone(page.current_file)
 
     def test_text_evaluate_success_shows_result_and_back(self):
-        self._add_api()
+        self._add_api(model="deepseek-chat", base="https://api.deepseek.com/v1")
         self.window.set_mode(0)
         sample_text = (
             "# 引言\n随着人工智能技术发展，文档质量评估需求持续增长。\n\n"
@@ -270,8 +334,9 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(captured["doc"].source_type, "text")
         self.assertTrue(captured["cfg"]["enabled"])
         self.assertEqual(captured["cfg"]["model"], "deepseek-chat")
+        self.assertEqual(captured["cfg"]["api_base"], "https://api.deepseek.com/v1")
         self.assertEqual(captured["cfg"]["api_key"], TEST_KEY)
-        self.assertEqual(captured["cfg"]["label"], "DeepSeek Chat")
+        self.assertEqual(captured["cfg"]["label"], "deepseek-chat")
 
         result = self.window.result_page.result
         self.assertIsNotNone(result)
@@ -281,8 +346,8 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.title_label.text(), "评估报告")
         self.assertTrue(self.window.back_btn.isVisible())
         self.assertEqual(self.window.back_btn.text(), "返回修改")
-        self.assertIn("DeepSeek Chat", self.window.result_page.engine_label.text())
-        self.assertEqual(self.window.badge.text(), "引擎：DeepSeek Chat")
+        self.assertIn("deepseek-chat", self.window.result_page.engine_label.text())
+        self.assertEqual(self.window.badge.text(), "引擎：deepseek-chat")
         self.assertTrue(self.window.evaluate_btn.isEnabled())
         self.assertEqual(self.window.evaluate_btn.text(), "开始评估")
 
@@ -291,7 +356,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window._view, "workspace")
         self.assertEqual(self.window.body_stack.currentIndex(), 0)
         self.assertEqual(self.window.text_page.editor.toPlainText(), sample_text)
-        self.assertEqual(self.window.badge.text(), "当前模型：DeepSeek Chat")
+        self.assertEqual(self.window.badge.text(), "当前模型：deepseek-chat")
 
     def test_upload_evaluate_uses_saved_file(self):
         self._add_api()
@@ -314,7 +379,7 @@ class TestDesktopApp(unittest.TestCase):
 
         self.assertEqual(captured["doc"].source_type, "txt")
         self.assertEqual(captured["doc"].filename, saved_name)
-        self.assertEqual(captured["cfg"]["model"], "deepseek-chat")
+        self.assertEqual(captured["cfg"]["model"], "my-chat-model")
         self.assertEqual(self.window.result_page.result.document.filename, saved_name)
 
     def test_evaluate_failure_restores_button(self):
@@ -326,17 +391,6 @@ class TestDesktopApp(unittest.TestCase):
         self.assertIn("boom", self.window.status_label.text())
         self.assertTrue(self.window.evaluate_btn.isEnabled())
         self.assertEqual(self.window.evaluate_btn.text(), "开始评估")
-        self.assertEqual(self.window._view, "workspace")
-
-    def test_evaluate_without_matching_api_warns_after_switch_model(self):
-        self._add_api(provider_index=0)
-        page = self.window.settings_page
-        page.model_combo.setCurrentIndex(1)
-        self.window.set_mode(0)
-        self.window.text_page.editor.setPlainText("千问模型未配置 API 时的提示测试。")
-        self.window.evaluate_btn.click()
-        self.assertIn("千问 Chat", self.window.status_label.text())
-        self.assertIn("API Key", self.window.status_label.text())
         self.assertEqual(self.window._view, "workspace")
 
 

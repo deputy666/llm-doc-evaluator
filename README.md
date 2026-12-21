@@ -2,7 +2,7 @@
 
 > 软件开发课程设计 · 题目6 · 指导老师：李超
 
-基于 **PySide6** 的 Windows 桌面软件：支持直接输入文本或上传 TXT / DOCX / PDF 文档，调用 DeepSeek Chat / 千问 Chat 从 6 个维度自动评分（0~10），加权汇总为 0~100 总分，并在软件内展示评分环、维度卡片、评分依据与改进建议。
+基于 **PySide6** 的 Windows 桌面软件：支持直接输入文本或上传 TXT / DOCX / PDF 文档，调用**用户自行添加的模型 API**从 6 个维度自动评分（0~10），加权汇总为 0~100 总分，并在软件内展示评分环、维度卡片、评分依据与改进建议。
 
 > 原 Flask 网页版（`app.py`、`templates/`、`static/`）已移除，软件不再启动本地 `127.0.0.1` 网页。
 
@@ -15,10 +15,10 @@
 | 蓝白简约桌面界面 | 无边框窗口 + 自绘蓝色标题栏（最小化 / 关闭），左上角切换输入方式，左下角齿轮进入内嵌设置页 |
 | 文本输入 | 直接粘贴或输入文档正文，实时字数统计 |
 | 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），文件复制保存到 `uploads/` 目录 |
-| 在线模型评估 | 默认评估模型仅保留 **DeepSeek Chat** 与 **千问 Chat**，在设置页接入 API Key 后点击「开始评估」 |
+| 在线模型评估 | 不预置模型/API；由用户自行填写模型名称、API 地址与 API Key，添加并选中后点击「开始评估」 |
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
 | 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议 |
-| API 隐私基线 | API Key 仅保存在本次运行内存中，界面只显示掩码，不写入项目文件或日志；关闭软件即清除 |
+| API 隐私保护 | 配置仅保存在本机 `%APPDATA%\DocEvaluator\config.json`；API Key 经 Windows DPAPI 加密存储，界面只显示掩码、不写日志 |
 | 轻量启动器 | `文档评估系统.exe` 约 18KB，调用同目录 `launcher.py` 直接启动桌面软件 |
 
 ---
@@ -35,7 +35,7 @@ pip install -r requirements.txt -r requirements-ui.txt
 ```
 
 2. 双击 `文档评估系统.exe`（与 `launcher.py`、`desktop_app.py`、`core/` 等保持在同一目录）。
-3. 首次使用：点击左下角齿轮 → 选择「DeepSeek Chat」或「千问 Chat」并填写 API Key → 点击「接入 API」→「返回评估」。
+3. 首次使用：点击左下角齿轮 → 在「添加模型 API」中自行填写**模型名称、API 地址、API Key**（三项均无预置；仅 API Key 输入框有 `YOUR_API_KEY` 提示）→ 点击「接入 API」→「返回评估」。
 4. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
 
 也可直接运行：
@@ -54,16 +54,22 @@ python desktop_app.py --preview   # 导出预览图到 docs/ui_preview/
 gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
 ```
 
-### 模型与 API 配置
+### 模型与 API 配置（无内置默认）
 
-| 模型 | API Base | 实际调用模型名 |
-|---|---|---|
-| DeepSeek Chat | `https://api.deepseek.com/v1` | `deepseek-chat` |
-| 千问 Chat | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+- 软件不预置任何模型、服务商或 API 地址；每个接入项由用户自行填写：
+  - **模型名称**：既用于界面展示，也作为调用时请求体的 `model` 字段；
+  - **API 地址**：OpenAI 兼容接口的 Base URL，评估时请求 `<API 地址>/chat/completions`；
+  - **API Key**：仅保存在本机并以 Windows DPAPI 加密存储。
+- 添加后显示在「已接入模型 API」列表，可在「默认评估模型」下拉中切换当前评估模型；删除模型会同步从下拉与本地配置移除。
+- 未接入模型时点击「开始评估」会提示先添加模型 API；调用失败时 `core/evaluator.py` 自动回退内置启发式引擎并在结果中标注。
+- 评估时文档正文会发送至用户填写的 API 地址，请自行确认服务商可信。
 
-- 设置页只列出上述两个模型；每种模型需接入对应 API Key 后才能评估。
-- API Key 仅保存在内存中（`ApiRow._api_key`），界面仅显示 `••••••••••••`，不写入磁盘、日志或报告文件。
-- 评估时文档文本会发送至所选模型服务商用于评分；大模型调用失败时 `core/evaluator.py` 会自动回退到内置启发式引擎并在结果中标注。
+### 本地存储与隐私保护
+
+- 配置文件默认路径：`%APPDATA%\DocEvaluator\config.json`（可用环境变量 `DOC_EVAL_CONFIG_DIR` 覆盖，便于测试或便携使用）。
+- API Key 经 Windows DPAPI（`CryptProtectData`，绑定当前 Windows 用户）加密为 `api_key_enc` 后写入，配置文件中**不含明文 Key**；界面仅显示 `••••••••••••`，不写入日志或报告。
+- 模型名称与 API 地址以明文保存在该本地配置文件中；配置不联网上传。
+- 写入采用临时文件 + 原子替换；文件损坏时按空配置处理，无法解密（如换了 Windows 用户/电脑）的条目读取时跳过。
 
 ---
 
@@ -85,6 +91,7 @@ gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
 ```
 llm_doc_evaluator/
 ├── desktop_app.py            # PySide6 桌面软件（界面 + 评估流程 + 设置页 + 结果页）
+├── model_store.py            # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
 ├── launcher.py               # 桌面入口：直接启动 desktop_app
 ├── launcher.c                # 轻量 exe 启动器源码（调用同目录 launcher.py）
 ├── 文档评估系统.exe           # 编译产物（约 18KB）
@@ -103,6 +110,7 @@ llm_doc_evaluator/
 ├── tests/
 │   ├── test_core.py          # 核心单元测试（12 项）
 │   ├── test_desktop_app.py   # 桌面软件测试（12 项）
+│   ├── test_model_store.py   # 本地加密存储测试（5 项）
 │   └── test_launcher.py      # 启动器检查（4 项）
 ├── sample/                   # 示例文档
 └── docs/
@@ -118,15 +126,15 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 28 项测试：`test_core` 12 项、`test_desktop_app` 12 项、`test_launcher` 4 项。覆盖文档解析、评分区间、权重校验、上传保存与删除、模型预设仅 DeepSeek Chat / 千问 Chat、API Key 掩码与内存管理、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 33 项测试：`test_core` 12 项、`test_desktop_app` 12 项、`test_model_store` 5 项、`test_launcher` 4 项。覆盖文档解析、评分区间、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 
 ## 六、安全提示
 
-- API Key 只保存在内存中，界面只显示掩码；请勿在截图、录屏或代码中粘贴真实 Key。
-- 上传文件保存在 `uploads/` 目录，移除选择或关闭评估前可在界面删除副本；该目录内容已被 Git 忽略。
-- 接入 API 后的更完整隐私保护方案（如加密存储、访问审计）见项目 `AGENTS/TODO.md`，待后续确认。
+- 本地配置只保存于本机 `%APPDATA%\DocEvaluator\config.json`，API Key 已通过 Windows DPAPI 加密；配置文件不进入 Git 仓库。
+- 请勿在截图、录屏或代码中粘贴真实 Key；如需分享配置，请删除本机配置文件。
+- 上传文件保存在 `uploads/` 目录，移除选择时会删除保存副本；该目录内容已被 Git 忽略。
 
 ---
 
