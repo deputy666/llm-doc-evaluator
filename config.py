@@ -108,16 +108,30 @@ MAX_TEXT_LENGTH = 200000  # 直接输入文本最大字符数
 UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 
 # ---------------------------------------------------------------------------
-# 大模型接口配置（可选）
+# 大模型接口配置（桌面版仅保留 DeepSeek Chat 与千问 Chat 两种在线模型）
 # 使用 OpenAI 兼容的 Chat Completions API。
-# 若未配置 api_key，系统自动使用内置启发式评估引擎（无需联网）。
-# 可通过环境变量或前端页面临时配置。
+# API Key 仅保存在内存中，不写入项目文件；通过设置页临时配置。
 # ---------------------------------------------------------------------------
+LLM_PROVIDERS = [
+    {
+        "key": "deepseek",
+        "label": "DeepSeek Chat",
+        "api_base": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+    },
+    {
+        "key": "qwen",
+        "label": "千问 Chat",
+        "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-plus",
+    },
+]
+
 LLM_CONFIG = {
     "enabled": False,
-    "api_base": os.environ.get("LLM_API_BASE", "https://api.openai.com/v1"),
+    "api_base": os.environ.get("LLM_API_BASE", LLM_PROVIDERS[0]["api_base"]),
     "api_key": os.environ.get("LLM_API_KEY", ""),
-    "model": os.environ.get("LLM_MODEL", "gpt-4o-mini"),
+    "model": os.environ.get("LLM_MODEL", LLM_PROVIDERS[0]["model"]),
     "timeout": 60,
     "temperature": 0.2,
 }

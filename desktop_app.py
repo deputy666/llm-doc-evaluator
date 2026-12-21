@@ -1,22 +1,30 @@
 # -*- coding: utf-8 -*-
 """
-ui_sample.py
-大模型生成文档评估系统 —— PySide6 桌面前端 UI 样板（PRD F-008）。
+desktop_app.py
+大模型生成文档评估系统 —— PySide6 桌面软件（PRD F-008）。
 
-范围：
-    - 只实现蓝白简约风界面与静态交互（模式切换、文本输入、选择文件、设置弹窗）；
-    - 不接入 core 评估逻辑，不读取文件内容、不发起网络请求、不保存凭据；
-    - 运行：python ui_sample.py
-    - 导出预览图：python ui_sample.py --preview [输出目录]
+功能：
+    - 文本输入 / 上传文件（上传文件会复制保存到 uploads/ 目录）；
+    - 接入 core 解析与评估引擎，默认模型仅 DeepSeek Chat / 千问 Chat；
+    - API Key 仅保存在本次运行内存中，界面只显示掩码，不写文件、不打印日志；
+    - 评估结果在软件内以评分环、维度卡片与改进建议展示。
+
+运行：
+    python desktop_app.py
+    python launcher.py
+导出预览图：
+    python desktop_app.py --preview [输出目录]
 """
 
 from __future__ import annotations
 
-import math
 import os
+import shutil
+import math
 import sys
+import tempfile
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -35,6 +43,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -49,32 +58,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import config
+from core import evaluate, evaluate_heuristic, parse_text_input, parse_upload
+
 PRIMARY = "#2563EB"
 PRIMARY_DARK = "#1D4ED8"
 TEXT = "#0F172A"
 MUTED = "#64748B"
 ICON_IDLE = "#64748B"
 
-DIMENSIONS = [
-    ("内容完整性", 20),
-    ("逻辑结构", 15),
-    ("语言表达", 15),
-    ("事实准确性", 15),
-    ("原创性与深度", 20),
-    ("格式规范", 15),
-]
-
-MODELS = [
-    "GPT-4o mini",
-    "DeepSeek Chat",
-    "通义千问 Plus",
-    "本地启发式引擎（不调用 API）",
-]
-
-SAMPLE_APIS = [
-    ("OpenAI 默认", "https://api.openai.com/v1", "sk-••••••••••••7Q2a"),
-    ("DeepSeek", "https://api.deepseek.com/v1", "sk-••••••••••••a91F"),
-]
+DIMENSIONS = [(d["name"], int(round(d["weight"] * 100))) for d in config.DIMENSIONS]
+LLM_PROVIDERS = config.LLM_PROVIDERS
+MODELS = [p["label"] for p in LLM_PROVIDERS]
+UPLOAD_DIR = config.UPLOAD_FOLDER
+MASKED_KEY = "••••••••••••"
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +193,34 @@ def format_size(size: int) -> str:
     if size < 1024 * 1024:
         return f"{size / 1024:.1f} KB"
     return f"{size / (1024 * 1024):.1f} MB"
+
+
+def save_upload_file(src_path: str, dest_dir: str | None = None) -> str:
+    """把用户选择的文件复制到 uploads 目录，返回保存后的路径。
+
+    - 仅允许 txt / docx / pdf，超出 config.MAX_CONTENT_LENGTH 拒绝；
+    - 同名文件自动追加序号，避免覆盖历史文件；
+    - 上传目录由 dest_dir 指定（默认 config.UPLOAD_FOLDER）。
+    """
+    if not src_path or not os.path.isfile(src_path):
+        raise ValueError("所选文件不存在或无法读取。")
+    filename = os.path.basename(src_path)
+    ext = os.path.splitext(filename)[1].lower().lstrip(".")
+    if ext not in config.ALLOWED_EXTENSIONS:
+        raise ValueError("仅支持 .txt / .docx / .pdf 格式文件。")
+    if os.path.getsize(src_path) > config.MAX_CONTENT_LENGTH:
+        raise ValueError(f"文件超过 {format_size(config.MAX_CONTENT_LENGTH)} 限制。")
+
+    target_dir = dest_dir or config.UPLOAD_FOLDER
+    os.makedirs(target_dir, exist_ok=True)
+    stem = os.path.splitext(filename)[0]
+    dest = os.path.join(target_dir, filename)
+    index = 1
+    while os.path.exists(dest):
+        dest = os.path.join(target_dir, f"{stem}_{index}{os.path.splitext(filename)[1]}")
+        index += 1
+    shutil.copy2(src_path, dest)
+    return dest
 
 
 # ---------------------------------------------------------------------------
@@ -511,10 +536,13 @@ class TextPage(QWidget):
 
 class UploadPage(QWidget):
     fileChanged = Signal()
+    uploadError = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, upload_dir: str | None = None):
         super().__init__(parent)
         self.current_file: str | None = None
+        self.source_file: str | None = None
+        self.upload_dir = upload_dir or UPLOAD_DIR
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -584,34 +612,63 @@ class UploadPage(QWidget):
             self.set_file(path)
 
     def set_file(self, path: str) -> None:
-        if not path or not os.path.isfile(path):
+        """选择/拖入文件后复制保存到 uploads 目录，仅记录保存后的路径。"""
+        try:
+            saved = save_upload_file(path, self.upload_dir)
+        except Exception as exc:
+            self.uploadError.emit(str(exc))
             return
-        self.current_file = path
-        name = os.path.basename(path)
+        self._discard_saved_file()
+        self.source_file = path
+        self.current_file = saved
+        name = os.path.basename(saved)
         ext = os.path.splitext(name)[1].lstrip(".").upper() or "文件"
         try:
-            size_text = format_size(os.path.getsize(path))
+            size_text = format_size(os.path.getsize(saved))
         except OSError:
             size_text = "未知大小"
         self.file_name.setText(name)
-        self.file_meta.setText(f"{ext} 文档  ·  {size_text}  ·  已就绪")
+        self.file_meta.setText(f"{ext} 文档  ·  {size_text}  ·  已保存至 uploads/")
         self.file_row.setVisible(True)
         self.fileChanged.emit()
 
+    def _discard_saved_file(self) -> None:
+        if self.current_file:
+            try:
+                if os.path.isfile(self.current_file):
+                    os.remove(self.current_file)
+            except OSError:
+                pass
+
     def clear_file(self) -> None:
+        self._discard_saved_file()
         self.current_file = None
+        self.source_file = None
         self.file_row.setVisible(False)
         self.fileChanged.emit()
 
 
 # ---------------------------------------------------------------------------
-# 设置弹窗（界面样板：模型选择 + API 接入/删除演示，不保存真实凭据）
+# 设置页：模型选择 + API 接入/删除（API Key 仅内存保存并显示掩码）
 # ---------------------------------------------------------------------------
 class ApiRow(QFrame):
-    def __init__(self, name: str, base: str, masked_key: str, parent: QWidget | None = None):
+    def __init__(
+        self,
+        provider_key: str,
+        label: str,
+        api_base: str,
+        model: str,
+        api_key: str,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self.setObjectName("apiRow")
         self.setFixedHeight(60)
+        self.provider_key = provider_key
+        self.label = label
+        self.api_base = api_base
+        self.model = model
+        self._api_key = api_key
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 8, 8, 8)
         row.setSpacing(10)
@@ -619,11 +676,11 @@ class ApiRow(QFrame):
         info = QVBoxLayout()
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(2)
-        title = QLabel(name)
+        title = QLabel(label)
         title.setObjectName("apiName")
-        meta = QLabel(f"{base}  ·  {masked_key}")
+        meta = QLabel(f"{api_base}  ·  {MASKED_KEY}")
         meta.setObjectName("apiMeta")
-        meta.setToolTip(base)
+        meta.setToolTip(api_base)
         info.addWidget(title)
         info.addWidget(meta)
         row.addLayout(info, 1)
@@ -642,7 +699,9 @@ class ApiRow(QFrame):
 
 
 class SettingsPage(QWidget):
-    """内嵌设置页：在当前窗口主区域直接显示，不弹出独立窗口。"""
+    """内嵌设置页：默认模型与 API 接入（当前窗口内切换，API Key 仅内存保存）。"""
+
+    modelChanged = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -665,7 +724,7 @@ class SettingsPage(QWidget):
         section.setObjectName("sectionTitle")
         ll.addWidget(section)
         ll.addSpacing(4)
-        model_sub = QLabel("选择点击「开始评估」时默认使用的引擎；本地引擎无需联网。")
+        model_sub = QLabel("默认在线评估模型：DeepSeek Chat 或千问 Chat，调用前需先在下方接入对应 API。")
         model_sub.setObjectName("mutedLabel")
         model_sub.setWordWrap(True)
         ll.addWidget(model_sub)
@@ -674,6 +733,7 @@ class SettingsPage(QWidget):
         self.model_combo.addItems(MODELS)
         self.model_combo.setFixedHeight(42)
         self.model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         ll.addWidget(self.model_combo)
         ll.addSpacing(20)
 
@@ -692,7 +752,7 @@ class SettingsPage(QWidget):
         header.addWidget(api_title)
         header.addWidget(self.api_count_label)
         header.addStretch(1)
-        header_hint = QLabel("仅内存演示")
+        header_hint = QLabel("仅本次运行有效")
         header_hint.setObjectName("mutedLabel")
         header.addWidget(header_hint)
         ll.addLayout(header)
@@ -714,7 +774,7 @@ class SettingsPage(QWidget):
         ll.addWidget(scroll, 1)
         ll.addSpacing(12)
 
-        footer_hint = QLabel("新增与移除仅在当前界面内存中生效，不保存真实 API Key。")
+        footer_hint = QLabel("API Key 仅保存在内存中，关闭软件即清除；界面只显示掩码。")
         footer_hint.setObjectName("mutedLabel")
         footer_hint.setWordWrap(True)
         ll.addWidget(footer_hint)
@@ -738,20 +798,22 @@ class SettingsPage(QWidget):
         form_title.setObjectName("cardTitle")
         fl.addWidget(form_title)
         fl.addSpacing(4)
-        form_sub = QLabel("填写以下信息，将新接口加入左侧列表。")
+        form_sub = QLabel("填写以下信息，将新接口加入左侧列表；API Key 只保留在本次运行内存中。")
         form_sub.setObjectName("mutedLabel")
         form_sub.setWordWrap(True)
         fl.addWidget(form_sub)
         fl.addSpacing(14)
 
-        name_label = QLabel("名称")
-        name_label.setObjectName("fieldLabel")
-        fl.addWidget(name_label)
+        provider_label = QLabel("适用模型")
+        provider_label.setObjectName("fieldLabel")
+        fl.addWidget(provider_label)
         fl.addSpacing(6)
-        self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("例如：DeepSeek")
-        self.name_edit.setFixedHeight(38)
-        fl.addWidget(self.name_edit)
+        self.api_model_combo = StyledComboBox()
+        self.api_model_combo.addItems(MODELS)
+        self.api_model_combo.setFixedHeight(38)
+        self.api_model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.api_model_combo.currentIndexChanged.connect(self._on_api_model_changed)
+        fl.addWidget(self.api_model_combo)
         fl.addSpacing(12)
 
         base_label = QLabel("API Base")
@@ -760,6 +822,7 @@ class SettingsPage(QWidget):
         fl.addSpacing(6)
         self.base_edit = QLineEdit()
         self.base_edit.setPlaceholderText("https://api.example.com/v1")
+        self.base_edit.setText(LLM_PROVIDERS[0]["api_base"])
         self.base_edit.setFixedHeight(38)
         fl.addWidget(self.base_edit)
         fl.addSpacing(12)
@@ -775,7 +838,7 @@ class SettingsPage(QWidget):
         fl.addWidget(self.key_edit)
         fl.addSpacing(10)
 
-        self.form_hint = QLabel("演示模式：不会发起真实请求")
+        self.form_hint = QLabel("API Key 仅用于本次运行，不写入磁盘")
         self.form_hint.setObjectName("formHint")
         self.form_hint.setWordWrap(True)
         self.form_hint.setMinimumHeight(18)
@@ -808,8 +871,8 @@ class SettingsPage(QWidget):
         info_top.addStretch(1)
         il.addLayout(info_top)
         info_text = QLabel(
-            "所有改动仅用于界面预览：不会发起真实请求，也不会保存任何 API 凭据。"
-            "点击左上角输入方式或右上角返回按钮可回到评估页面。"
+            "API Key 只保存在内存中，不在界面明文显示，也不会写入日志或项目文件。"
+            "评估时文档内容会发送至所选模型服务商用于评分，请勿接入来源不明的接口。"
         )
         info_text.setObjectName("tipText")
         info_text.setWordWrap(True)
@@ -825,14 +888,40 @@ class SettingsPage(QWidget):
         self.empty_label = QLabel("暂未接入 API，可在右侧添加")
         self.empty_label.setObjectName("mutedLabel")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        for name, base, masked in SAMPLE_APIS:
-            self._append_api_row(name, base, masked)
         self._refresh_api_state()
 
-    # -- API 列表操作（仅内存 UI 演示） ------------------------------------
-    def _append_api_row(self, name: str, base: str, masked: str) -> ApiRow:
-        row = ApiRow(name, base, masked)
+    # -- 模型与 API 列表操作（API Key 仅保存在内存中） ----------------------
+    def selected_provider(self) -> dict:
+        return LLM_PROVIDERS[self.model_combo.currentIndex()]
+
+    def _on_model_changed(self, index: int) -> None:
+        if 0 <= index < len(LLM_PROVIDERS):
+            self.modelChanged.emit(LLM_PROVIDERS[index]["label"])
+
+    def _on_api_model_changed(self, index: int) -> None:
+        if 0 <= index < len(LLM_PROVIDERS):
+            self.base_edit.setText(LLM_PROVIDERS[index]["api_base"])
+
+    def get_llm_config(self) -> dict | None:
+        """返回当前默认模型对应的 API 配置；未接入对应 API 时返回 None。"""
+        provider = self.selected_provider()
+        for row in self.api_rows:
+            if row.provider_key == provider["key"]:
+                return {
+                    "enabled": True,
+                    "label": provider["label"],
+                    "api_base": row.api_base,
+                    "api_key": row._api_key,
+                    "model": row.model,
+                    "timeout": config.LLM_CONFIG["timeout"],
+                    "temperature": config.LLM_CONFIG["temperature"],
+                }
+        return None
+
+    def _append_api_row(
+        self, provider_key: str, label: str, base: str, model: str, api_key: str
+    ) -> ApiRow:
+        row = ApiRow(provider_key, label, base, model, api_key)
         row.delete_btn.clicked.connect(lambda checked=False, r=row: self._remove_api_row(r))
         self.api_rows.append(row)
         empty_index = self.api_layout.indexOf(self.empty_label)
@@ -842,11 +931,6 @@ class SettingsPage(QWidget):
             self.api_layout.addWidget(row)
         return row
 
-    def _insert_empty_label(self) -> None:
-        if self.empty_label.parent() is not self.api_layout.parentWidget():
-            self.api_layout.addWidget(self.empty_label)
-        self.empty_label.setVisible(True)
-
     def _remove_api_row(self, row: ApiRow) -> None:
         if row in self.api_rows:
             self.api_rows.remove(row)
@@ -854,7 +938,7 @@ class SettingsPage(QWidget):
             row.setParent(None)
             row.deleteLater()
         self._refresh_api_state()
-        self.form_hint.setText("已移除该 API（仅界面演示）")
+        self.form_hint.setText("已移除该 API")
 
     def _refresh_api_state(self) -> None:
         count = len(self.api_rows)
@@ -867,19 +951,266 @@ class SettingsPage(QWidget):
             self.empty_label.setVisible(False)
 
     def _on_add_api(self) -> None:
+        provider = LLM_PROVIDERS[self.api_model_combo.currentIndex()]
         base = self.base_edit.text().strip()
         key = self.key_edit.text().strip()
         if not base or not key:
             self.form_hint.setText("请填写 API Base 与 API Key")
             return
-        name = self.name_edit.text().strip() or "未命名 API"
-        row = self._append_api_row(name, base, "••••••••••••")
+        row = self._append_api_row(
+            provider["key"], provider["label"], base, provider["model"], key
+        )
         self._refresh_api_state()
-        self.name_edit.clear()
-        self.base_edit.clear()
+        self.base_edit.setText(provider["api_base"])
         self.key_edit.clear()
-        self.form_hint.setText(f"已添加「{name}」（仅界面演示）")
+        self.form_hint.setText(f"已接入「{provider['label']}」，仅本次运行有效")
         self.api_scroll.ensureWidgetVisible(row)
+
+
+# ---------------------------------------------------------------------------
+# 评估线程与结果页
+# ---------------------------------------------------------------------------
+class EvaluationWorker(QThread):
+    """后台执行 core.evaluate，避免 API 调用阻塞界面。"""
+
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, doc, llm_config: dict, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.doc = doc
+        self.llm_config = llm_config
+
+    def run(self) -> None:
+        try:
+            result = evaluate(self.doc, self.llm_config)
+            self.succeeded.emit(result)
+        except Exception as exc:  # 解析/网络等异常统一反馈到界面
+            self.failed.emit(str(exc))
+
+
+class ScoreRing(QWidget):
+    """总分圆环。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.value = 0.0
+        self.setFixedSize(158, 158)
+
+    def set_value(self, value: float) -> None:
+        self.value = max(0.0, min(100.0, float(value)))
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(13, 13, self.width() - 26, self.height() - 26)
+
+        bg_pen = QPen(QColor("#E8F0FB"), 11)
+        bg_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(bg_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(rect, 90 * 16, -360 * 16)
+
+        fg_pen = QPen(QColor(PRIMARY), 11)
+        fg_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(fg_pen)
+        painter.drawArc(rect, 90 * 16, int(-360 * 16 * self.value / 100.0))
+
+        font = QFont("Microsoft YaHei UI")
+        font.setPixelSize(34)
+        font.setWeight(QFont.Weight.Bold)
+        painter.setFont(font)
+        painter.setPen(QColor(TEXT))
+        painter.drawText(
+            QRectF(0, 38, self.width(), 52),
+            int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+            f"{self.value:.1f}",
+        )
+        font2 = QFont("Microsoft YaHei UI")
+        font2.setPixelSize(11)
+        painter.setFont(font2)
+        painter.setPen(QColor("#7B8CA3"))
+        painter.drawText(
+            QRectF(0, 92, self.width(), 22),
+            int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+            "总分 / 100",
+        )
+
+
+class ResultPage(QWidget):
+    """实际评估结果页面：总分、等级、维度卡片、证据与建议。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("resultPage")
+        self.result = None
+        self.score_ring: ScoreRing | None = None
+        self.engine_label: QLabel | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("resultScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self.scroll)
+
+    def set_result(self, result, model_label: str = "") -> None:
+        self.result = result
+        content = QWidget()
+        content.setObjectName("resultContent")
+        outer = QVBoxLayout(content)
+        outer.setContentsMargins(0, 0, 6, 0)
+        outer.setSpacing(14)
+
+        # --- 总览卡片 ---
+        summary = QFrame()
+        summary.setObjectName("card")
+        add_shadow(summary)
+        sl = QHBoxLayout(summary)
+        sl.setContentsMargins(24, 20, 24, 20)
+        sl.setSpacing(22)
+
+        self.score_ring = ScoreRing()
+        self.score_ring.set_value(result.total_score)
+        sl.addWidget(self.score_ring, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        info = QVBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(7)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
+        grade = QLabel(result.grade)
+        grade.setObjectName("gradePill")
+        grade.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(grade)
+        if "fallback" in result.engine:
+            engine_text = "引擎：调用失败，已回退内置引擎"
+        elif result.engine.startswith("llm"):
+            engine_text = f"引擎：{model_label or '大模型'}"
+        else:
+            engine_text = "引擎：内置启发式引擎"
+        self.engine_label = QLabel(engine_text)
+        self.engine_label.setObjectName("engineChip")
+        self.engine_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(self.engine_label)
+        top.addStretch(1)
+        info.addLayout(top)
+
+        comment = QLabel(result.overall_comment)
+        comment.setObjectName("resultComment")
+        comment.setWordWrap(True)
+        info.addWidget(comment)
+
+        doc = result.document
+        meta = QLabel(
+            f"{doc.filename}  ·  {doc.nonspace_count} 字  ·  {doc.paragraph_count} 段  ·  {doc.parse_message}"
+        )
+        meta.setObjectName("mutedLabel")
+        meta.setWordWrap(True)
+        info.addWidget(meta)
+
+        if result.strengths:
+            s_label = QLabel("优势维度：" + "、".join(result.strengths))
+            s_label.setObjectName("mutedLabel")
+            s_label.setWordWrap(True)
+            info.addWidget(s_label)
+        if result.weaknesses:
+            w_label = QLabel("待改进维度：" + "、".join(result.weaknesses))
+            w_label.setObjectName("mutedLabel")
+            w_label.setWordWrap(True)
+            info.addWidget(w_label)
+        sl.addLayout(info, 1)
+        outer.addWidget(summary)
+
+        # --- 维度评分网格 ---
+        heading = QLabel("维度评分")
+        heading.setObjectName("cardTitle")
+        outer.addWidget(heading)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(12)
+        for index, dim in enumerate(result.dimensions):
+            grid.addWidget(self._build_dimension_card(dim), index // 2, index % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        outer.addLayout(grid)
+
+        # --- 改进建议 ---
+        suggestions_card = QFrame()
+        suggestions_card.setObjectName("card")
+        sug_layout = QVBoxLayout(suggestions_card)
+        sug_layout.setContentsMargins(22, 18, 22, 18)
+        sug_layout.setSpacing(8)
+        sug_title = QLabel("改进建议")
+        sug_title.setObjectName("cardTitle")
+        sug_layout.addWidget(sug_title)
+        if result.suggestions:
+            for i, item in enumerate(result.suggestions, 1):
+                item_label = QLabel(f"{i}. {item}")
+                item_label.setObjectName("tipText")
+                item_label.setWordWrap(True)
+                sug_layout.addWidget(item_label)
+        else:
+            empty = QLabel("暂无改进建议。")
+            empty.setObjectName("tipText")
+            sug_layout.addWidget(empty)
+        outer.addWidget(suggestions_card)
+        outer.addStretch(1)
+
+        self.scroll.setWidget(content)
+
+    @staticmethod
+    def _build_dimension_card(dim) -> QFrame:
+        card = QFrame()
+        card.setObjectName("dimResultCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        name = QLabel(dim.name)
+        name.setObjectName("dimName")
+        top.addWidget(name)
+        weight = QLabel(f"权重 {int(round(dim.weight * 100))}%")
+        weight.setObjectName("weightChip")
+        weight.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(weight)
+        top.addStretch(1)
+        score = QLabel(f"{dim.score:.1f}")
+        score.setObjectName("dimScore")
+        unit = QLabel("/ 10")
+        unit.setObjectName("dimScoreUnit")
+        top.addWidget(score)
+        top.addWidget(unit, 0, Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(top)
+
+        bar = QProgressBar()
+        bar.setObjectName("dimBar")
+        bar.setRange(0, 100)
+        bar.setValue(int(round(dim.score * 10)))
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        layout.addWidget(bar)
+
+        comment = QLabel(dim.comment)
+        comment.setObjectName("tipText")
+        comment.setWordWrap(True)
+        layout.addWidget(comment)
+
+        if dim.evidence:
+            evidence_text = "  ·  ".join(f"{k}：{v}" for k, v in dim.evidence.items())
+            evidence = QLabel(evidence_text)
+            evidence.setObjectName("evidenceLabel")
+            evidence.setWordWrap(True)
+            layout.addWidget(evidence)
+        return card
 
 
 # ---------------------------------------------------------------------------
@@ -959,7 +1290,7 @@ class TitleBar(QWidget):
         self.title_label.setObjectName("titleBarTitle")
         layout.addWidget(self.title_label)
 
-        chip = QLabel("UI 样板")
+        chip = QLabel("桌面版")
         chip.setObjectName("titleBarChip")
         chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(chip)
@@ -1001,18 +1332,21 @@ class MainWindow(QMainWindow):
         ),
         (
             "上传文件",
-            "上传本地文档，支持 TXT、DOCX、PDF 格式，文件仅在本地解析",
+            "上传本地文档，支持 TXT、DOCX、PDF 格式，文件会保存到 uploads 目录后评估",
         ),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, upload_dir: str | None = None) -> None:
         super().__init__()
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
-        self.setWindowTitle("文档评估系统 · UI 样板")
+        self.setWindowTitle("文档评估系统")
         self.resize(1180, 800)
         self.setMinimumSize(1020, 720)
         self._mode = 0
         self._view = "workspace"
+        self._upload_dir = upload_dir
+        self._worker: EvaluationWorker | None = None
+        self._pending_model_label = ""
 
         root = QWidget()
         root.setObjectName("rootWidget")
@@ -1037,6 +1371,8 @@ class MainWindow(QMainWindow):
 
         self.text_page.editor.textChanged.connect(self._on_text_changed)
         self.upload_page.fileChanged.connect(self._on_file_changed)
+        self.upload_page.uploadError.connect(self._on_upload_error)
+        self.settings_page.modelChanged.connect(self._on_model_changed)
         self.set_mode(0)
 
     # -- 构建：侧边栏 -------------------------------------------------------
@@ -1101,7 +1437,7 @@ class MainWindow(QMainWindow):
         title_box.addWidget(self.subtitle_label)
         header.addLayout(title_box)
         header.addStretch(1)
-        self.badge = QLabel("UI 样板 · 未接入评估功能")
+        self.badge = QLabel("当前模型：DeepSeek Chat")
         self.badge.setObjectName("badge")
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1135,7 +1471,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.text_page = TextPage()
-        self.upload_page = UploadPage()
+        self.upload_page = UploadPage(upload_dir=self._upload_dir)
         self.stack.addWidget(self.text_page)
         self.stack.addWidget(self.upload_page)
         card_layout.addWidget(self.stack, 1)
@@ -1169,9 +1505,11 @@ class MainWindow(QMainWindow):
         body.addWidget(right_wrap)
         self.body_stack.addWidget(workspace)
 
-        # --- 内嵌设置页（同一窗口内切换，不弹窗）---
+        # --- 内嵌设置页与评估结果页（同一窗口内切换，不弹窗）---
         self.settings_page = SettingsPage()
         self.body_stack.addWidget(self.settings_page)
+        self.result_page = ResultPage()
+        self.body_stack.addWidget(self.result_page)
         layout.addWidget(self.body_stack, 1)
         return main
 
@@ -1258,7 +1596,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tip_chip, 0, Qt.AlignmentFlag.AlignLeft)
         return card
 
-    # -- 交互逻辑（仅界面状态） ---------------------------------------------
+    # -- 交互逻辑 -------------------------------------------------------------
     def set_mode(self, index: int) -> None:
         index = 0 if index not in (0, 1) else index
         self._mode = index
@@ -1267,14 +1605,14 @@ class MainWindow(QMainWindow):
         if index == 0:
             self.tip_label.setText(
                 "点击「开始评估」后，系统会从六个维度给出评分与改进建议。\n\n"
-                "建议文档结构清晰、包含小标题与总结，便于获得更稳定的评分。"
+                "评估使用设置中选定的在线模型，需先接入对应 API Key。"
             )
             self.tip_chip.setText("当前：文本输入")
             self._on_text_changed()
         else:
             self.tip_label.setText(
                 "支持 TXT、DOCX、PDF 三种格式，单个文件不超过 10MB。\n\n"
-                "选择文件后会显示在输入区下方，可随时移除并重新选择。"
+                "选择的文件会复制保存到 uploads 目录，可随时移除并重新选择。"
             )
             self.tip_chip.setText("当前：上传文件")
             self._on_file_changed()
@@ -1301,25 +1639,89 @@ class MainWindow(QMainWindow):
             return
         path = self.upload_page.current_file
         if path:
-            self._set_status(f"已选择：{os.path.basename(path)}", "idle")
+            self._set_status(f"已保存至 uploads/{os.path.basename(path)}，等待评估", "idle")
         else:
             self._set_status("等待选择文件", "idle")
 
-    def _on_evaluate(self) -> None:
+    def _on_upload_error(self, message: str) -> None:
+        self._set_status(f"上传失败：{message}", "warn")
+
+    def _on_model_changed(self, label: str) -> None:
+        if self._view == "workspace":
+            self.badge.setText(f"当前模型：{label}")
+
+    def _prepare_document(self):
+        """根据当前模式构建 DocumentInfo；校验失败时提示并返回 None。"""
         if self._mode == 0:
             text = self.text_page.editor.toPlainText().strip()
             if not text:
                 self._set_status("请先输入需要评估的文档内容", "warn")
-                return
-            self._set_status(f"界面样板：已收到 {len(text)} 字，评估功能尚未接入（PRD F-008）", "info")
+                return None
+            try:
+                return parse_text_input(text)
+            except ValueError as exc:
+                self._set_status(str(exc), "warn")
+                return None
+        path = self.upload_page.current_file
+        if not path:
+            self._set_status("请先选择需要评估的文档", "warn")
+            return None
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read()
+            return parse_upload(os.path.basename(path), raw)
+        except Exception as exc:
+            self._set_status(f"文件解析失败：{exc}", "warn")
+            return None
+
+    def _on_evaluate(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        doc = self._prepare_document()
+        if doc is None:
+            return
+        llm_config = self.settings_page.get_llm_config()
+        if llm_config is None:
+            provider = self.settings_page.selected_provider()
+            self._set_status(f"请先在设置中接入「{provider['label']}」的 API Key", "warn")
+            return
+
+        self._pending_model_label = llm_config["label"]
+        self.evaluate_btn.setEnabled(False)
+        self.evaluate_btn.setText("评估中…")
+        self._set_status(f"正在调用 {llm_config['label']} 评估，请稍候…", "info")
+        self._worker = EvaluationWorker(doc, llm_config, self)
+        self._worker.succeeded.connect(self._on_eval_succeeded)
+        self._worker.failed.connect(self._on_eval_failed)
+        self._worker.start()
+
+    def _restore_evaluate_button(self) -> None:
+        self.evaluate_btn.setEnabled(True)
+        self.evaluate_btn.setText("开始评估")
+
+    def _on_eval_succeeded(self, result) -> None:
+        self._restore_evaluate_button()
+        self.result_page.set_result(result, self._pending_model_label)
+        self._view = "result"
+        self.body_stack.setCurrentIndex(2)
+        self.settings_btn.set_active(False)
+        self.badge.setVisible(True)
+        self.back_btn.setVisible(True)
+        self.back_btn.setText("返回修改")
+        self.title_label.setText("评估报告")
+        self.subtitle_label.setText(
+            f"{result.document.filename}  ·  总分 {result.total_score:.1f} 分  ·  {result.grade}"
+        )
+        if result.engine.startswith("llm"):
+            self.badge.setText(f"引擎：{self._pending_model_label}")
+        elif "fallback" in result.engine:
+            self.badge.setText("引擎：已回退内置引擎")
         else:
-            path = self.upload_page.current_file
-            if not path:
-                self._set_status("请先选择需要评估的文档", "warn")
-                return
-            self._set_status(
-                f"界面样板：已选择「{os.path.basename(path)}」，评估功能尚未接入（PRD F-008）", "info"
-            )
+            self.badge.setText("引擎：内置启发式引擎")
+
+    def _on_eval_failed(self, message: str) -> None:
+        self._restore_evaluate_button()
+        self._set_status(f"评估失败：{message}", "warn")
 
     def _on_settings_clicked(self) -> None:
         if self._view == "settings":
@@ -1332,6 +1734,7 @@ class MainWindow(QMainWindow):
         self.body_stack.setCurrentIndex(0)
         self.settings_btn.set_active(False)
         self.badge.setVisible(True)
+        self.badge.setText(f"当前模型：{self.settings_page.selected_provider()['label']}")
         self.back_btn.setVisible(False)
         title, subtitle = self.MODE_INFO[self._mode]
         self.title_label.setText(title)
@@ -1343,8 +1746,9 @@ class MainWindow(QMainWindow):
         self.settings_btn.set_active(True)
         self.badge.setVisible(False)
         self.back_btn.setVisible(True)
+        self.back_btn.setText("返回评估")
         self.title_label.setText("设置")
-        self.subtitle_label.setText("管理默认评估模型与 API 接入，所有改动仅用于界面演示")
+        self.subtitle_label.setText("管理默认评估模型与 API 接入，API Key 仅保存在本次运行内存中")
         return self.settings_page
 
 
@@ -1575,12 +1979,53 @@ def build_stylesheet() -> str:
     }}
     QScrollArea#apiScroll {{ background: transparent; border: none; }}
     QWidget#apiListContainer {{ background: transparent; }}
+    QWidget#resultPage, QWidget#resultContent {{ background: transparent; }}
+    QScrollArea#resultScroll {{ background: transparent; border: none; }}
+    QFrame#dimResultCard {{
+        background: #FFFFFF;
+        border: 1px solid #E2EBF7;
+        border-radius: 14px;
+    }}
+    QLabel#gradePill {{
+        background: #E8F1FF;
+        color: {PRIMARY_DARK};
+        border-radius: 12px;
+        padding: 4px 12px;
+        font-size: 12px;
+        font-weight: 700;
+    }}
+    QLabel#engineChip {{
+        background: #F1F6FD;
+        color: {PRIMARY};
+        border-radius: 10px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QLabel#resultComment {{ font-size: 14px; color: #334155; }}
+    QLabel#dimScore {{ font-size: 22px; font-weight: 700; color: {PRIMARY}; }}
+    QLabel#dimScoreUnit {{ font-size: 11px; color: #7B8CA3; }}
+    QLabel#weightChip {{
+        background: #F1F6FD;
+        color: #64748B;
+        border-radius: 9px;
+        padding: 2px 8px;
+        font-size: 11px;
+    }}
+    QLabel#evidenceLabel {{
+        background: #F8FBFF;
+        border: 1px solid #E6EFFA;
+        border-radius: 9px;
+        padding: 5px 9px;
+        font-size: 11px;
+        color: #6B7C93;
+    }}
     """
 
 
 def create_app(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
-    app.setApplicationName("文档评估系统 UI 样板")
+    app.setApplicationName("文档评估系统")
     font = QFont("Microsoft YaHei UI")
     font.setPixelSize(13)
     app.setFont(font)
@@ -1589,10 +2034,11 @@ def create_app(argv: list[str] | None = None) -> QApplication:
 
 
 def export_previews(out_dir: str) -> list[str]:
-    """导出三张界面预览图，便于评审与回归对比。"""
+    """导出界面预览图（文本 / 上传 / 设置 / 评估结果），便于评审与回归对比。"""
     app = create_app(sys.argv[:1])
     os.makedirs(out_dir, exist_ok=True)
-    window = MainWindow()
+    tmp_upload = tempfile.mkdtemp(prefix="doc_eval_preview_")
+    window = MainWindow(upload_dir=tmp_upload)
     window.show()
     for _ in range(6):
         app.processEvents()
@@ -1606,20 +2052,30 @@ def export_previews(out_dir: str) -> list[str]:
         widget.grab().save(path)
         outputs.append(path)
 
-    snap(window, "01_text_mode.png")
+    try:
+        snap(window, "01_text_mode.png")
 
-    window.set_mode(1)
-    sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample", "样本文档_良好.txt")
-    if os.path.isfile(sample):
-        window.upload_page.set_file(sample)
-    snap(window, "02_upload_mode.png")
+        window.set_mode(1)
+        sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample", "样本文档_良好.txt")
+        if os.path.isfile(sample):
+            window.upload_page.set_file(sample)
+        snap(window, "02_upload_mode.png")
 
-    window.set_mode(0)
-    window.open_settings()
-    snap(window, "03_settings.png")
+        window.set_mode(0)
+        window.open_settings()
+        snap(window, "03_settings.png")
 
-    window.show_workspace()
-    window.close()
+        # 结果页预览用内置启发式引擎生成示例结果（不发起网络请求）
+        with open(sample, "r", encoding="utf-8") as handle:
+            demo_doc = parse_text_input(handle.read())
+        demo_result = evaluate_heuristic(demo_doc)
+        window._on_eval_succeeded(demo_result)
+        snap(window, "04_result.png")
+
+        window.show_workspace()
+    finally:
+        window.close()
+        shutil.rmtree(tmp_upload, ignore_errors=True)
     return outputs
 
 

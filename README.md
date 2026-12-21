@@ -2,7 +2,9 @@
 
 > 软件开发课程设计 · 题目6 · 指导老师：李超
 
-一个可对大模型生成的文档进行**多维度自动评分**的 Web 应用。支持 TXT / DOCX / PDF 上传或直接输入文本，从 6 个维度打分（0~10），加权汇总为 0~100 总分，并生成带雷达图的可视化评估报告。
+基于 **PySide6** 的 Windows 桌面软件：支持直接输入文本或上传 TXT / DOCX / PDF 文档，调用 DeepSeek Chat / 千问 Chat 从 6 个维度自动评分（0~10），加权汇总为 0~100 总分，并在软件内展示评分环、维度卡片、评分依据与改进建议。
+
+> 原 Flask 网页版（`app.py`、`templates/`、`static/`）已移除，软件不再启动本地 `127.0.0.1` 网页。
 
 ---
 
@@ -10,27 +12,41 @@
 
 | 功能 | 说明 |
 |---|---|
-| 多格式文档导入 | 支持 `.txt` / `.docx` / `.pdf`，以及直接粘贴文本 |
-| 六维度自动评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
-| 加权总分 | `总分 = Σ(维度分 × 权重) × 10`，落在 0~100 |
-| 分级评语 | 优秀 / 良好 / 中等 / 及格 / 待改进，自动生成总体评语与改进建议 |
-| 可视化报告 | 雷达图 + 评分明细表 + 评分依据"证据芯片" |
-| 一键导出 | 导出独立 HTML 报告（无外部依赖，浏览器打开后可直接"打印为 PDF"） |
-| 双评估引擎 | 默认内置启发式引擎（离线可用）；可切换 OpenAI 兼容大模型 API |
-| JSON API | `/api/evaluate` 便于集成与自动化测试 |
+| 蓝白简约桌面界面 | 无边框窗口 + 自绘蓝色标题栏（最小化 / 关闭），左上角切换输入方式，左下角齿轮进入内嵌设置页 |
+| 文本输入 | 直接粘贴或输入文档正文，实时字数统计 |
+| 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），文件复制保存到 `uploads/` 目录 |
+| 在线模型评估 | 默认评估模型仅保留 **DeepSeek Chat** 与 **千问 Chat**，在设置页接入 API Key 后点击「开始评估」 |
+| 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
+| 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议 |
+| API 隐私基线 | API Key 仅保存在本次运行内存中，界面只显示掩码，不写入项目文件或日志；关闭软件即清除 |
+| 轻量启动器 | `文档评估系统.exe` 约 18KB，调用同目录 `launcher.py` 直接启动桌面软件 |
 
 ---
 
 ## 二、快速开始
 
-### 🖥️ 桌面版启动器（轻量 exe，需本机 Python 环境）
+### 桌面版（推荐）
 
-`文档评估系统.exe` 只有约 18KB，是原生 C 写成的启动器，**不内嵌源码和依赖**，只负责查找 Python 并调用同目录下的 `launcher.py`。使用前提：
+1. 已安装 Python 3，并在 `llm_doc_evaluator` 目录安装依赖：
 
-1. 已安装 Python 3，并在 `llm_doc_evaluator` 目录执行过 `pip install -r requirements.txt`（或在目录内创建 `.venv` 虚拟环境并安装依赖）；
-2. 保持 `文档评估系统.exe` 与 `launcher.py`、`app.py` 等文件在同一目录，不能只拷贝 exe。
+```bash
+cd llm_doc_evaluator
+pip install -r requirements.txt -r requirements-ui.txt
+```
 
-双击 exe 会启动本地服务并自动打开浏览器；关闭弹出的黑色控制台窗口即可退出。查找 Python 的顺序：环境变量 `DOC_EVAL_PYTHON` → `.venv\Scripts\python.exe` → `python\python.exe` → PATH 中的 `python.exe` / `py.exe`。
+2. 双击 `文档评估系统.exe`（与 `launcher.py`、`desktop_app.py`、`core/` 等保持在同一目录）。
+3. 首次使用：点击左下角齿轮 → 选择「DeepSeek Chat」或「千问 Chat」并填写 API Key → 点击「接入 API」→「返回评估」。
+4. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
+
+也可直接运行：
+
+```bash
+python desktop_app.py
+python launcher.py
+python desktop_app.py --preview   # 导出预览图到 docs/ui_preview/
+```
+
+> `文档评估系统.exe` 查找 Python 的顺序：环境变量 `DOC_EVAL_PYTHON` → `.venv\Scripts\python.exe` → `python\python.exe` → PATH 中的 `python.exe` / `py.exe`。
 
 如需重新编译启动器（MinGW-w64）：
 
@@ -38,39 +54,16 @@
 gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
 ```
 
-### 🎨 PySide6 桌面 UI 样板（独立界面，未接入评估功能）
+### 模型与 API 配置
 
-`ui_sample.py` 是按蓝白简约风制作的 PySide6 界面样板（见 AGENTS/PRD.md F-008）：无系统窗口边框，顶部自绘蓝色标题栏（仅最小化/关闭，可按住拖动）；左上角切换「文本输入 / 上传文件」，左下角齿轮在当前窗口内切换为设置页（不弹独立窗口，模型选择、API 接入/删除为内存演示，可返回评估）。**未接入 `core/` 评估逻辑**，不改动现有 Web 版与启动器。
+| 模型 | API Base | 实际调用模型名 |
+|---|---|---|
+| DeepSeek Chat | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| 千问 Chat | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
 
-```bash
-pip install -r requirements-ui.txt
-python ui_sample.py                       # 启动界面样板
-python ui_sample.py --preview             # 导出预览图到 docs/ui_preview/
-```
-
-### 💻 源码版（开发者）
-
-#### 1. 安装依赖
-
-```bash
-cd llm_doc_evaluator
-pip install -r requirements.txt
-```
-
-#### 2. 启动系统
-
-```bash
-python app.py
-```
-
-浏览器打开：**http://127.0.0.1:5000**
-
-### 3. 使用流程
-
-1. 选择"文件上传"或"直接输入文本"；
-2. （可选）勾选"启用大模型评估"并填写 API 地址、Key、模型名；
-3. 点击"开始评估"，查看评估报告；
-4. 点击"导出报告"保存 HTML 报告，可在浏览器中打印为 PDF。
+- 设置页只列出上述两个模型；每种模型需接入对应 API Key 后才能评估。
+- API Key 仅保存在内存中（`ApiRow._api_key`），界面仅显示 `••••••••••••`，不写入磁盘、日志或报告文件。
+- 评估时文档文本会发送至所选模型服务商用于评分；大模型调用失败时 `core/evaluator.py` 会自动回退到内置启发式引擎并在结果中标注。
 
 ---
 
@@ -81,13 +74,9 @@ python app.py
 | 内容完整性 | 20% | 篇幅、段落数、数据/案例支撑 |
 | 逻辑结构 | 15% | 标题层级、引言/总结、过渡衔接 |
 | 语言表达 | 15% | 句长变化、用词多样性、标点规范、重复度 |
-| 事实准确性 | 15% | 数据、引用标注、表述严谨性（启发式代理指标） |
+| 事实准确性 | 15% | 数据、引用标注、表述严谨性 |
 | 原创性与深度 | 20% | 词汇丰富度、分析词命中、结论升华 |
 | 格式规范 | 15% | 标题/列表、异常字符、空行控制 |
-
-> **说明**：内置启发式引擎基于文本客观统计指标打分，适合演示与无网络环境；
-> "事实准确性"属于代理指标，无法替代人工或大模型的真实核查。
-> 若需更准确的语义评估，请启用大模型引擎。
 
 ---
 
@@ -95,56 +84,49 @@ python app.py
 
 ```
 llm_doc_evaluator/
-├── app.py                    # Flask 入口与路由
-├── config.py                 # 评估维度、权重、上传限制、LLM 配置
-├── launcher.py               # 桌面启动逻辑：启动服务并打开浏览器
+├── desktop_app.py            # PySide6 桌面软件（界面 + 评估流程 + 设置页 + 结果页）
+├── launcher.py               # 桌面入口：直接启动 desktop_app
 ├── launcher.c                # 轻量 exe 启动器源码（调用同目录 launcher.py）
-├── requirements.txt          # Web 版依赖清单
-├── requirements-ui.txt       # PySide6 UI 样板依赖（可选）
-├── ui_sample.py              # PySide6 蓝白简约风 UI 样板（未接评估内核）
+├── 文档评估系统.exe           # 编译产物（约 18KB）
+├── config.py                 # 评估维度、权重、上传限制、模型预设
+├── requirements.txt          # 核心依赖（python-docx、pypdf）
+├── requirements-ui.txt       # 桌面界面依赖（PySide6-Essentials）
+├── uploads/                  # 上传文件保存目录（内容不入库，仅保留 .gitkeep）
 ├── core/
 │   ├── models.py             # 数据结构（dataclass）
 │   ├── document_parser.py    # TXT/DOCX/PDF 解析与编码兼容
 │   ├── analyzer.py           # 文本特征提取
-│   ├── evaluator.py          # 启发式评分 + 大模型评分 + 结果组装
-│   └── report.py             # 独立 HTML 报告与雷达图渲染
-├── templates/
-│   ├── index.html            # 首页
-│   └── report.html           # 评估报告页
-├── static/
-│   ├── css/style.css         # 样式
-│   └── js/app.js             # 交互脚本
+│   ├── evaluator.py          # 启发式评分 + 大模型评分 + 失败回退
+│   └── report.py             # 独立 HTML 报告与雷达图渲染（保留能力）
 ├── prompts/
 │   └── evaluation_prompt.md  # 大模型提示词留档（课程设计提交物）
 ├── tests/
 │   ├── test_core.py          # 核心单元测试（12 项）
-│   ├── test_launcher.py      # 启动器产物检查（3 项）
-│   └── test_ui_sample.py     # UI 样板界面测试（8 项，缺 PySide6 时跳过）
+│   ├── test_desktop_app.py   # 桌面软件测试（12 项）
+│   └── test_launcher.py      # 启动器检查（4 项）
 ├── sample/                   # 示例文档
 └── docs/
     ├── 实验报告.docx          # 实验报告（提交物）
-    └── ui_preview/           # UI 样板预览图（文本 / 上传 / 设置）
+    └── ui_preview/           # 预览图（文本 / 上传 / 设置 / 结果）
 ```
 
 ---
 
-## 五、大模型模式（可选）
-
-系统在 `core/evaluator.py` 的 `build_llm_prompt()` 中定义了结构化提示词，要求大模型返回严格 JSON。完整提示词见 `prompts/evaluation_prompt.md`。
-
-- 兼容任何 OpenAI Chat Completions 格式的接口（OpenAI、DeepSeek、通义等）；
-- 支持环境变量配置：`LLM_API_BASE`、`LLM_API_KEY`、`LLM_MODEL`；
-- 大模型调用失败时**自动回退**到内置引擎，保证系统可用性。
-
----
-
-## 六、测试
+## 五、测试
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-当前包含 23 项单元测试（`test_core` 12 项 + `test_launcher` 3 项 + `test_ui_sample` 8 项），覆盖文档解析、编码兼容、评分区间、权重校验、优劣文档区分、报告生成、启动器 exe 体积与委托调用约定，以及 UI 样板的模式切换、输入状态、文件展示、内嵌设置页和无边框标题栏控件。未安装 PySide6 时 UI 测试自动跳过。
+当前包含 28 项测试：`test_core` 12 项、`test_desktop_app` 12 项、`test_launcher` 4 项。覆盖文档解析、评分区间、权重校验、上传保存与删除、模型预设仅 DeepSeek Chat / 千问 Chat、API Key 掩码与内存管理、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+
+---
+
+## 六、安全提示
+
+- API Key 只保存在内存中，界面只显示掩码；请勿在截图、录屏或代码中粘贴真实 Key。
+- 上传文件保存在 `uploads/` 目录，移除选择或关闭评估前可在界面删除副本；该目录内容已被 Git 忽略。
+- 接入 API 后的更完整隐私保护方案（如加密存储、访问审计）见项目 `AGENTS/TODO.md`，待后续确认。
 
 ---
 
@@ -152,7 +134,7 @@ python -m unittest discover -s tests -v
 
 | 提交物要求 | 对应文件 |
 |---|---|
-| 软件安装、运行等使用和功能录屏（带语音讲解） | 由录制者使用本系统演示（见"使用流程"） |
-| 带有注解的代码（不含中间代码和二进制代码） | 全部 `.py` 源码，关键处含中文注释 |
+| 软件安装、运行等使用和功能录屏（带语音讲解） | 运行 `文档评估系统.exe` 或 `python desktop_app.py` 演示 |
+| 带有注解的代码（不含中间代码和二进制代码） | 全部 `.py` 与 `launcher.c` 源码，关键处含中文注释 |
 | 若用大模型辅助，提交所有提示词和重要交互过程 | `prompts/evaluation_prompt.md` |
 | 实验报告 | `docs/实验报告.docx` |
