@@ -42,7 +42,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -370,16 +369,6 @@ class SettingsButton(QWidget):
         )
 
 
-class StyledComboBox(QComboBox):
-    """统一样式的下拉框：右侧自绘 chevron，避免依赖平台默认箭头。"""
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        draw_icon(painter, "chevron-down", QRectF(self.width() - 32, (self.height() - 16) / 2, 16, 16), ICON_IDLE)
-
-
 class DropZone(QFrame):
     """上传文件模式下的拖拽区（仅展示，不读取文件内容）。"""
 
@@ -618,7 +607,7 @@ class UploadPage(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# 设置页：自建模型 API 列表 + 默认模型选择（仅保存在本机，API Key 加密）
+# 设置页：自建模型 API 列表（最新添加项用于评估，仅保存在本机，API Key 加密）
 # ---------------------------------------------------------------------------
 class ApiRow(QFrame):
     def __init__(
@@ -652,9 +641,9 @@ class ApiRow(QFrame):
         info.addWidget(meta)
         row.addLayout(info, 1)
 
-        status = QLabel("已接入")
-        status.setObjectName("apiStatus")
-        row.addWidget(status)
+        self.status_label = QLabel("已接入")
+        self.status_label.setObjectName("apiStatus")
+        row.addWidget(self.status_label)
 
         self.delete_btn = QToolButton()
         self.delete_btn.setObjectName("iconButton")
@@ -675,13 +664,12 @@ class SettingsPage(QWidget):
         self.setObjectName("settingsPage")
         self.store = store or ModelStore()
         self.api_rows: list[ApiRow] = []
-        self._loading = True
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(20)
 
-        # 左卡片：默认模型 + 已接入 API 列表
+        # 左卡片：已接入模型 API 列表（无默认模型选择栏）
         left = QFrame()
         left.setObjectName("card")
         add_shadow(left)
@@ -689,27 +677,10 @@ class SettingsPage(QWidget):
         ll.setContentsMargins(24, 22, 24, 22)
         ll.setSpacing(0)
 
-        section = QLabel("默认评估模型")
-        section.setObjectName("sectionTitle")
-        ll.addWidget(section)
-        ll.addSpacing(4)
-        model_sub = QLabel("从下方已接入的模型中选择当前评估使用的模型；模型与 API 均由你自行添加。")
-        model_sub.setObjectName("mutedLabel")
-        model_sub.setWordWrap(True)
-        ll.addWidget(model_sub)
-        ll.addSpacing(10)
-        self.model_combo = StyledComboBox()
-        self.model_combo.setPlaceholderText("尚未接入模型")
-        self.model_combo.setFixedHeight(42)
-        self.model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
-        ll.addWidget(self.model_combo)
-        ll.addSpacing(20)
-
-        divider = QFrame()
-        divider.setObjectName("divider")
-        divider.setFixedHeight(1)
-        ll.addWidget(divider)
+        intro = QLabel("模型名称、API 地址与 Key 均由你自行添加；最新添加的模型直接用于评估。")
+        intro.setObjectName("mutedLabel")
+        intro.setWordWrap(True)
+        ll.addWidget(intro)
         ll.addSpacing(18)
 
         header = QHBoxLayout()
@@ -721,7 +692,7 @@ class SettingsPage(QWidget):
         header.addWidget(api_title)
         header.addWidget(self.api_count_label)
         header.addStretch(1)
-        header_hint = QLabel("仅保存在本机")
+        header_hint = QLabel("仅保存在本机 · 最新添加生效")
         header_hint.setObjectName("mutedLabel")
         header.addWidget(header_hint)
         ll.addLayout(header)
@@ -853,46 +824,27 @@ class SettingsPage(QWidget):
         self.empty_label.setObjectName("mutedLabel")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._load_from_store()
-        self._loading = False
 
     # -- 本地模型配置读写（API Key 经 DPAPI 加密保存在本机） -----------------
     def _load_from_store(self) -> None:
         entries, selected_id = self.store.load()
+        if selected_id:
+            index = next((i for i, e in enumerate(entries) if e["id"] == selected_id), -1)
+            if index >= 0 and index != len(entries) - 1:
+                entries = entries[:index] + entries[index + 1:] + [entries[index]]
         for entry in entries:
             self._append_api_row(
                 entry["id"], entry["model"], entry["api_base"], entry["api_key"]
             )
         self._refresh_api_state()
-        self._rebuild_model_combo(selected_id)
 
     def selected_entry(self) -> ApiRow | None:
-        index = self.model_combo.currentIndex()
-        if 0 <= index < len(self.api_rows):
-            return self.api_rows[index]
-        return None
+        """没有默认模型下拉框：最新添加（列表最后一项）的模型用于评估。"""
+        return self.api_rows[-1] if self.api_rows else None
 
     def current_model_label(self) -> str:
         row = self.selected_entry()
         return row.model if row else ""
-
-    def _rebuild_model_combo(self, preferred_id: str | None = None) -> None:
-        current = self.selected_entry()
-        target_id = preferred_id or (current.entry_id if current else None)
-        self.model_combo.blockSignals(True)
-        self.model_combo.clear()
-        for row in self.api_rows:
-            self.model_combo.addItem(row.model, row.entry_id)
-        index = next((i for i, row in enumerate(self.api_rows) if row.entry_id == target_id), -1)
-        if index == -1 and self.api_rows:
-            index = len(self.api_rows) - 1
-        self.model_combo.setCurrentIndex(index)
-        self.model_combo.blockSignals(False)
-
-    def _on_model_changed(self, index: int) -> None:
-        if self._loading:
-            return
-        self._persist()
-        self._emit_model()
 
     def _emit_model(self) -> None:
         self.modelChanged.emit(self.current_model_label())
@@ -943,8 +895,7 @@ class SettingsPage(QWidget):
             self.api_layout.addWidget(row)
         return row
 
-    def _sync_after_change(self, preferred_id: str | None = None) -> None:
-        self._rebuild_model_combo(preferred_id)
+    def _sync_after_change(self) -> None:
         self._refresh_api_state()
         self._persist()
         self._emit_model()
@@ -961,6 +912,8 @@ class SettingsPage(QWidget):
     def _refresh_api_state(self) -> None:
         count = len(self.api_rows)
         self.api_count_label.setText(f"· {count} 个")
+        for index, row in enumerate(self.api_rows):
+            row.status_label.setText("使用中" if index == count - 1 else "已接入")
         if count == 0:
             if self.api_layout.indexOf(self.empty_label) == -1:
                 self.api_layout.addWidget(self.empty_label)
@@ -977,7 +930,7 @@ class SettingsPage(QWidget):
             return
         entry_id = uuid.uuid4().hex[:12]
         row = self._append_api_row(entry_id, model, base, key)
-        self._sync_after_change(entry_id)
+        self._sync_after_change()
         self.model_edit.clear()
         self.base_edit.clear()
         self.key_edit.clear()
@@ -1361,6 +1314,7 @@ class MainWindow(QMainWindow):
         self._upload_dir = upload_dir
         self._worker: EvaluationWorker | None = None
         self._pending_model_label = ""
+        self._has_evaluated = False
         self.model_store = ModelStore(config_path)
 
         root = QWidget()
@@ -1511,7 +1465,9 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(18)
-        right.addWidget(self._build_dimension_card())
+        self.dimension_card = self._build_dimension_card()
+        self.dimension_card.setVisible(False)  # 尚未评估时不显示评估维度卡
+        right.addWidget(self.dimension_card)
         right.addWidget(self._build_tip_card())
         right.addStretch(1)
         right_wrap = QWidget()
@@ -1620,7 +1576,7 @@ class MainWindow(QMainWindow):
         if index == 0:
             self.tip_label.setText(
                 "点击「开始评估」后，系统会从六个维度给出评分与改进建议。\n\n"
-                "评估使用设置中选定的在线模型，需先接入对应 API Key。"
+                "评估使用最新添加的在线模型，需先接入对应 API Key。"
             )
             self.tip_chip.setText("当前：文本输入")
             self._on_text_changed()
@@ -1715,6 +1671,8 @@ class MainWindow(QMainWindow):
 
     def _on_eval_succeeded(self, result) -> None:
         self._restore_evaluate_button()
+        self._has_evaluated = True
+        self.dimension_card.setVisible(True)
         self.result_page.set_result(result, self._pending_model_label)
         self._view = "result"
         self.body_stack.setCurrentIndex(2)
@@ -1742,6 +1700,7 @@ class MainWindow(QMainWindow):
         self._view = "workspace"
         self.body_stack.setCurrentIndex(0)
         self.settings_btn.set_active(False)
+        self.dimension_card.setVisible(self._has_evaluated)
         self.badge.setVisible(True)
         model_label = self.settings_page.current_model_label()
         self.badge.setText(f"当前模型：{model_label}" if model_label else "当前模型：未接入")
@@ -1809,7 +1768,6 @@ def build_stylesheet() -> str:
         border-radius: 16px;
     }}
     QWidget#workspacePage, QWidget#settingsPage {{ background: transparent; }}
-    QFrame#divider {{ background: #EDF3FB; border: none; }}
     QLabel#cardTitle {{ font-size: 15px; font-weight: 700; color: {TEXT}; }}
     QLabel#mutedLabel {{ font-size: 12px; color: #7B8CA3; }}
     QLabel#tipText {{ font-size: 13px; color: #475569; }}
@@ -1968,25 +1926,6 @@ def build_stylesheet() -> str:
         selection-background-color: #CFE0FF;
     }}
     QLineEdit:focus {{ border: 1px solid {PRIMARY}; }}
-    QComboBox {{
-        background: #FBFDFF;
-        border: 1px solid #D9E5F6;
-        border-radius: 10px;
-        padding: 8px 12px;
-        font-size: 13px;
-        color: {TEXT};
-    }}
-    QComboBox:hover {{ border-color: #9FC1F2; }}
-    QComboBox:focus {{ border-color: {PRIMARY}; }}
-    QComboBox::drop-down {{ border: none; width: 30px; }}
-    QComboBox QAbstractItemView {{
-        background: #FFFFFF;
-        border: 1px solid #DCE7F5;
-        padding: 4px;
-        selection-background-color: #EAF2FF;
-        selection-color: {PRIMARY_DARK};
-        outline: 0;
-    }}
     QScrollArea#apiScroll {{ background: transparent; border: none; }}
     QWidget#apiListContainer {{ background: transparent; }}
     QWidget#resultPage, QWidget#resultContent {{ background: transparent; }}

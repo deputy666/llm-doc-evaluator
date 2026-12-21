@@ -114,6 +114,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.badge.text(), "当前模型：未接入")
         self.assertTrue(self.window.settings_btn.isVisible())
         self.assertFalse(self.window.back_btn.isVisible())
+        self.assertTrue(self.window.dimension_card.isHidden())
 
     def test_mode_switch_changes_page_and_title(self):
         self.window.set_mode(1)
@@ -127,9 +128,10 @@ class TestDesktopApp(unittest.TestCase):
 
     def test_no_default_models_and_only_key_has_placeholder(self):
         page = self.window.open_settings()
-        self.assertEqual(page.model_combo.count(), 0)
-        self.assertEqual(page.model_combo.currentIndex(), -1)
-        self.assertEqual(page.model_combo.placeholderText(), "尚未接入模型")
+        self.assertFalse(hasattr(page, "model_combo"))
+        self.assertNotIn("默认评估模型", self._all_label_texts(page))
+        self.assertIsNone(page.selected_entry())
+        self.assertEqual(page.current_model_label(), "")
         self.assertFalse(hasattr(page, "api_model_combo"))
         self.assertEqual(page.model_edit.text(), "")
         self.assertEqual(page.base_edit.text(), "")
@@ -192,8 +194,9 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(row._api_key, TEST_KEY)
         self.assertIn(ui_app.MASKED_KEY, row.findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
-        self.assertEqual(page.model_combo.count(), 1)
-        self.assertEqual(page.model_combo.currentText(), "my-chat")
+        self.assertEqual(page.current_model_label(), "my-chat")
+        self.assertIs(page.selected_entry(), row)
+        self.assertEqual(row.status_label.text(), "使用中")
 
         cfg = page.get_llm_config()
         self.assertEqual(cfg["model"], "my-chat")
@@ -213,31 +216,31 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(stored_entries[0]["api_key"], TEST_KEY)
         self.assertEqual(stored_selected, row.entry_id)
 
-        # 添加第二个自定义模型并自动选为当前默认模型
+        # 添加第二个自定义模型后，最新添加的模型直接用于评估
         page.model_edit.setText("another-model")
         page.base_edit.setText("http://localhost:8000/v1")
         page.key_edit.setText("sk-second-999")
         page.add_btn.click()
         self.assertEqual(len(page.api_rows), 2)
-        self.assertEqual(page.model_combo.count(), 2)
-        self.assertEqual(page.model_combo.currentText(), "another-model")
+        self.assertEqual(page.current_model_label(), "another-model")
         self.assertEqual(page.get_llm_config()["model"], "another-model")
         self.assertNotIn("sk-second-999", self._all_label_texts(page))
+        self.assertEqual(page.api_rows[0].status_label.text(), "已接入")
+        self.assertEqual(page.api_rows[1].status_label.text(), "使用中")
 
-        # 切换默认模型会更新选中项并持久化
-        page.model_combo.setCurrentIndex(0)
-        self.assertEqual(page.get_llm_config()["model"], "my-chat")
+        # 删除最新模型后自动回退到前一个模型并持久化
+        page._remove_api_row(page.api_rows[-1])
+        self.assertEqual(len(page.api_rows), 1)
+        self.assertEqual(page.current_model_label(), "my-chat")
+        self.assertEqual(page.api_rows[0].status_label.text(), "使用中")
+        self.assertEqual(page.api_count_label.text(), "· 1 个")
         self.assertEqual(ModelStore(self.config_path).load()[1], page.api_rows[0].entry_id)
 
-        # 删除后列表、下拉与本地文件同步
-        page._remove_api_row(page.api_rows[0])
-        self.assertEqual(len(page.api_rows), 1)
-        self.assertEqual(page.model_combo.count(), 1)
-        self.assertEqual(page.model_combo.currentText(), "another-model")
+        # 删除全部后回到空态
         page._remove_api_row(page.api_rows[0])
         self.assertEqual(len(page.api_rows), 0)
-        self.assertEqual(page.model_combo.count(), 0)
-        self.assertEqual(page.model_combo.currentIndex(), -1)
+        self.assertIsNone(page.selected_entry())
+        self.assertEqual(page.current_model_label(), "")
         self.assertTrue(page.empty_label.isVisible())
         self.assertEqual(page.api_count_label.text(), "· 0 个")
         self.assertIsNone(page.get_llm_config())
@@ -261,7 +264,8 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(len(page.api_rows), 1)
         self.assertEqual(page.api_rows[0].model, "persist-chat")
         self.assertEqual(page.api_rows[0]._api_key, TEST_KEY)
-        self.assertEqual(page.model_combo.currentText(), "persist-chat")
+        self.assertEqual(page.current_model_label(), "persist-chat")
+        self.assertIs(page.selected_entry(), page.api_rows[0])
         self.assertIn(ui_app.MASKED_KEY, page.api_rows[0].findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
 
@@ -326,6 +330,7 @@ class TestDesktopApp(unittest.TestCase):
             "## 结论\n综上，该方案具有明确应用价值，未来可进一步优化。"
         )
         self.window.text_page.editor.setPlainText(sample_text)
+        self.assertTrue(self.window.dimension_card.isHidden())  # 未评估前不显示评估维度卡
 
         captured = {}
 
@@ -357,6 +362,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.badge.text(), "引擎：deepseek-chat")
         self.assertTrue(self.window.evaluate_btn.isEnabled())
         self.assertEqual(self.window.evaluate_btn.text(), "开始评估")
+        self.assertFalse(self.window.dimension_card.isHidden())  # 评估后才出现评估维度卡
 
         self.window.back_btn.click()
         self.app.processEvents()
