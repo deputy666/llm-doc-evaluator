@@ -5,6 +5,7 @@ test_core.py
 运行： python -m unittest discover -s tests -v
 """
 
+import io
 import json
 import os
 import sys
@@ -209,6 +210,77 @@ class TestLLMEvaluation(unittest.TestCase):
                 "https://gateway.test/chat/completions",
             ],
         )
+
+    def test_http_400_retries_without_response_format_and_parses_fenced_json(self):
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            body = json.loads(req.data.decode("utf-8"))
+            calls.append(body)
+            if len(calls) == 1:
+                payload = {"error": {"message": "response_format is not supported", "type": "invalid_request_error"}}
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
+                )
+            return _ok_response("```json\n" + llm_content() + "\n```")
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(self.good, self.config)
+        self.assertEqual(result.engine, "llm")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("response_format", calls[0])
+        self.assertNotIn("response_format", calls[1])
+        self.assertEqual(len(result.dimensions), 6)
+
+    def test_http_400_shows_server_detail_and_redacts_key(self):
+        error_text = f"Invalid API key {self.config['api_key']} for model custom-model"
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(json.loads(req.data.decode("utf-8")))
+            payload = {"error": {"message": error_text}}
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
+            )
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(LLMEvaluationError) as ctx:
+                evaluate(self.good, self.config)
+        message = str(ctx.exception)
+        self.assertIn("HTTP 400", message)
+        self.assertIn("Invalid API key", message)
+        self.assertIn("***", message)
+        self.assertIn("for model custom-model", message)
+        self.assertNotIn(self.config["api_key"], message)
+        # 依次尝试：完整参数 → 去 response_format → 去 temperature → 报错
+        self.assertEqual(len(calls), 3)
+        self.assertIn("response_format", calls[0])
+        self.assertNotIn("response_format", calls[1])
+        self.assertIn("temperature", calls[1])
+        self.assertNotIn("temperature", calls[2])
+
+    def test_http_400_context_length_retries_with_shorter_document(self):
+        long_doc = parse_text_input("第一段分析内容。" * 1500 + "MARKER_TAIL")
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            body = json.loads(req.data.decode("utf-8"))
+            user_content = body["messages"][1]["content"]
+            calls.append(user_content)
+            if "MARKER_TAIL" in user_content:
+                payload = {"error": {"message": "This model's maximum context length is 8192 tokens"}}
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
+                )
+            return _ok_response(llm_content())
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(long_doc, self.config)
+        self.assertEqual(result.engine, "llm")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("MARKER_TAIL", calls[0])
+        self.assertNotIn("MARKER_TAIL", calls[1])
+        self.assertLess(len(calls[1]), len(calls[0]))
 
     def test_http_405_error_message_hints_api_address(self):
         def fake_urlopen(req, timeout=None):

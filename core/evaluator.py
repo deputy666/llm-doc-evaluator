@@ -10,6 +10,7 @@ evaluator.py
 """
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Tuple
@@ -21,6 +22,10 @@ from . import config
 
 class LLMEvaluationError(Exception):
     """大模型评估失败（配置缺失、网络异常、返回格式错误等）。"""
+
+
+MAX_PROMPT_CHARS = 30000
+FALLBACK_PROMPT_CHARS = (12000, 6000)
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 10.0) -> float:
@@ -84,7 +89,7 @@ def assemble(
 # ---------------------------------------------------------------------------
 # 大模型评估
 # ---------------------------------------------------------------------------
-def build_llm_prompt(doc: DocumentInfo) -> Tuple[str, str]:
+def build_llm_prompt(doc: DocumentInfo, max_text_chars: int = MAX_PROMPT_CHARS) -> Tuple[str, str]:
     """构建发给大模型的系统提示词与用户提示词（同时用于提示词留档）。"""
     dimension_desc = "\n".join(
         f"{i + 1}. {d['name']}（权重 {int(d['weight'] * 100)}%）：{d['desc']}"
@@ -103,17 +108,25 @@ def build_llm_prompt(doc: DocumentInfo) -> Tuple[str, str]:
         f"  - \"score\": 0~10 的数字评分\n"
         f"  - \"comment\": 针对该维度的具体评语（中文，不少于 20 字）\n"
         f"维度 key 列表：{', '.join(d['key'] for d in config.DIMENSIONS)}\n\n"
-        f"【文档内容】\n{doc.text[:30000]}\n"
+        f"【文档内容】\n{doc.text[:max_text_chars]}\n"
     )
     return system_prompt, user_prompt
 
 
 def result_from_llm_response(doc: DocumentInfo, content: str) -> EvaluationResult:
     """解析大模型返回的 JSON 文本并组装 EvaluationResult（不联网，便于测试/预览）。"""
+    text = (content or "").strip()
     try:
-        parsed = json.loads(content)
-    except (TypeError, ValueError) as exc:
-        raise LLMEvaluationError("模型返回内容不是合法 JSON") from exc
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        # 某些兼容接口不带 response_format 时会输出 Markdown 代码块，尝试截取首个 JSON 对象
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            raise LLMEvaluationError("模型返回内容不是合法 JSON")
+        try:
+            parsed = json.loads(text[start:end + 1])
+        except (TypeError, ValueError) as exc:
+            raise LLMEvaluationError("模型返回内容不是合法 JSON") from exc
     if not isinstance(parsed, dict) or not isinstance(parsed.get("dimensions"), list):
         raise LLMEvaluationError("模型返回格式错误：缺少 dimensions 数组")
 
@@ -167,17 +180,85 @@ def _chat_completion_urls(api_base: str) -> List[str]:
     return urls
 
 
-def _http_error_message(exc: urllib.error.HTTPError) -> str:
-    message = f"大模型调用失败：HTTP {exc.code} {exc.reason}"
-    if exc.code == 405:
-        message += "（接口拒绝该请求方法：请检查 API 地址是否为 OpenAI 兼容的 Base URL，如 …/v1，网页聊天地址不能作为 API 地址）"
-    elif exc.code == 404:
-        message += "（接口路径不存在：请检查 API 地址，可填 Base URL（如 …/v1）或完整 …/chat/completions 地址）"
-    elif exc.code in (401, 403):
-        message += "（鉴权失败：请检查 API Key 是否正确、是否拥有该模型权限）"
-    elif exc.code == 429:
-        message += "（请求过于频繁或额度不足，请稍后重试）"
+def _extract_http_error_detail(exc: urllib.error.HTTPError, api_key: str = "") -> str:
+    """从 HTTP 错误响应中提取服务端错误信息（脱敏并截断，便于界面给出可操作提示）。"""
+    try:
+        raw = exc.read(8192)
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace").strip()
+    message = ""
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict):
+                message = str(err.get("message") or err.get("msg") or err.get("detail") or "")
+            elif err:
+                message = str(err)
+            if not message:
+                message = str(
+                    data.get("message") or data.get("msg") or data.get("detail") or data.get("error_description") or ""
+                )
+    except (TypeError, ValueError):
+        message = ""
+    if not message:
+        message = re.sub(r"<[^>]+>", " ", text)
+        message = re.sub(r"\s+", " ", message).strip()
+    if api_key:
+        message = message.replace(api_key, "***")
+    message = re.sub(r"\s+", " ", message).strip()
+    if len(message) > 220:
+        message = message[:220] + "…"
     return message
+
+
+def _is_context_length_error(detail: str) -> bool:
+    lowered = detail.lower()
+    keywords = (
+        "context", "max_tokens", "maximum length", "token limit", "too many tokens",
+        "too long", "length limit", "exceed", "上下文", "过长", "超过", "长度",
+    )
+    return any(word in lowered for word in keywords)
+
+
+def _http_error_message(exc: urllib.error.HTTPError, detail: str = "") -> str:
+    message = f"大模型调用失败：HTTP {exc.code} {exc.reason}"
+    if detail:
+        message += f"（服务端返回：{detail}）"
+    if exc.code == 405 and not detail:
+        message += "（接口拒绝该请求方法：请检查 API 地址是否为 OpenAI 兼容的 Base URL，如 …/v1，网页聊天地址不能作为 API 地址）"
+    elif exc.code == 404 and not detail:
+        message += "（接口路径不存在：请检查 API 地址，可填 Base URL（如 …/v1）或完整 …/chat/completions 地址）"
+    elif exc.code in (401, 403) and not detail:
+        message += "（鉴权失败：请检查 API Key 是否正确、是否拥有该模型权限）"
+    elif exc.code == 429 and not detail:
+        message += "（请求过于频繁或额度不足，请稍后重试）"
+    elif exc.code == 400 and not detail:
+        message += "（请检查模型名称、API 地址与该服务商支持的参数，确认模型 ID 填写正确）"
+    return message
+
+
+def _request_llm_content(
+    url: str,
+    api_key: str,
+    payload: Dict[str, Any],
+    timeout: float,
+) -> str:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    return result["choices"][0]["message"]["content"]
 
 
 def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
@@ -189,39 +270,52 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
         raise LLMEvaluationError("模型 API 配置不完整（需要模型名称、API 地址与 API Key）")
 
     urls = _chat_completion_urls(api_base)
-    system_prompt, user_prompt = build_llm_prompt(doc)
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": llm_config.get("temperature", config.LLM_CONFIG["temperature"]),
-        "response_format": {"type": "json_object"},
-    }
-    body = json.dumps(payload).encode("utf-8")
     timeout = llm_config.get("timeout", 60)
+    temperature = llm_config.get("temperature", config.LLM_CONFIG["temperature"])
+    url_index = 0
+    use_response_format = True
+    use_temperature = True
+    text_limit = MAX_PROMPT_CHARS
 
-    for index, url in enumerate(urls):
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-            method="POST",
-        )
+    while True:
+        url = urls[url_index]
+        system_prompt, user_prompt = build_llm_prompt(doc, text_limit)
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if use_temperature:
+            payload["temperature"] = temperature
+        if use_response_format:
+            payload["response_format"] = {"type": "json_object"}
+
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-            content = result["choices"][0]["message"]["content"]
+            content = _request_llm_content(url, api_key, payload, timeout)
             return result_from_llm_response(doc, content)
         except urllib.error.HTTPError as exc:
-            # 404/405 多为 Base URL / 路径不匹配：仅对剩余候选地址再试，不重试鉴权等错误
-            if exc.code in (404, 405) and index < len(urls) - 1:
+            detail = _extract_http_error_detail(exc, api_key)
+            # 404/405 多为 Base URL / 路径不匹配：仅对剩余候选地址再试
+            if exc.code in (404, 405) and url_index < len(urls) - 1:
+                url_index += 1
                 continue
-            raise LLMEvaluationError(_http_error_message(exc)) from exc
+            # 400 且提示上下文超长：按更短文档截断重试（先于参数兼容重试，避免多余请求）
+            if exc.code == 400 and _is_context_length_error(detail):
+                next_limits = [n for n in FALLBACK_PROMPT_CHARS if n < text_limit and n < len(doc.text)]
+                if next_limits:
+                    text_limit = next_limits[0]
+                    continue
+            # 400：兼容不支持 response_format（json_object）的网关，去掉该参数重试一次
+            if exc.code == 400 and use_response_format:
+                use_response_format = False
+                continue
+            # 400：部分推理/兼容模型不接受 temperature，去掉该参数再试一次
+            if exc.code == 400 and use_temperature:
+                use_temperature = False
+                continue
+            raise LLMEvaluationError(_http_error_message(exc, detail)) from exc
         except LLMEvaluationError:
             raise
         except Exception as exc:  # 网络/响应结构等异常直接上报
