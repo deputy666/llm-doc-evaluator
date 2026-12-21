@@ -2093,8 +2093,16 @@ def export_previews(out_dir: str) -> list[str]:
         snap(window, "03_settings.png")
 
         # 结果页预览用示例大模型 JSON 组装结果（不发起网络请求，无本地评分）
-        with open(sample, "r", encoding="utf-8") as handle:
-            demo_doc = parse_text_input(handle.read())
+        if os.path.isfile(sample):
+            with open(sample, "r", encoding="utf-8") as handle:
+                demo_text = handle.read()
+        else:
+            demo_text = (
+                "# 示例文档\n\n"
+                "## 一、引言\n这是一段用于界面预览的示例内容，不依赖外部示例文件。\n\n"
+                "## 二、结论\n综上，示例文档结构完整，可用于展示评估结果页面。"
+            )
+        demo_doc = parse_text_input(demo_text)
         demo_content = json.dumps(
             {
                 "dimensions": [
