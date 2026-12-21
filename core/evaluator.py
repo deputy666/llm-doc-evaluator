@@ -5,7 +5,8 @@ evaluator.py
 
 原则：
     - 不包含任何本地启发式评分逻辑，也不做静默回退；
-    - 维度分 0~10，权重之和为 1.0；加权总分 = Σ(维度分 × 权重) × 10（0~100）；
+    - 维度分 0~10，权重之和为 1.0；原始总分 = Σ(维度分 × 权重) × 10（0~100），
+      再按 config.SCORE_SCALE / SCORE_OFFSET 做线性标定得到对外总分；
     - 网络、鉴权、返回格式等任何异常都会抛出 LLMEvaluationError，由界面提示失败。
 
 长文与缓存策略：
@@ -70,7 +71,10 @@ def assemble(
         )
         weighted += s * d["weight"]
 
-    total = round(_clamp(weighted * 10, 0, 100), 1)
+    raw_total = _clamp(weighted * 10, 0, 100)
+    scale = float(getattr(config, "SCORE_SCALE", 1.0))
+    offset = float(getattr(config, "SCORE_OFFSET", 0.0))
+    total = round(_clamp(raw_total * scale + offset, 0, 100), 1)
     grade, overall = _grade_of(total)
 
     ranked = sorted(dimensions, key=lambda x: x.score, reverse=True)

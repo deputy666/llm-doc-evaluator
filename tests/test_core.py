@@ -158,15 +158,17 @@ class TestLLMEvaluation(unittest.TestCase):
             "core.evaluator.urllib.request.urlopen", return_value=_ok_response(llm_content(scores))
         ):
             result = evaluate(self.good, self.config)
-        self.assertAlmostEqual(result.total_score, 76.0, places=1)
-        self.assertEqual(result.grade, "中等")
+        # 原始加权 75.6，经总分标定 75.6×0.9+18.6=86.6，等级「良好」
+        self.assertAlmostEqual(result.total_score, 86.6, places=1)
+        self.assertEqual(result.grade, "良好")
 
         with mock.patch(
             "core.evaluator.urllib.request.urlopen",
             return_value=_ok_response(llm_content({d["key"]: 9 for d in config.DIMENSIONS})),
         ):
             result2 = evaluate(self.good, self.config)
-        self.assertAlmostEqual(result2.total_score, 90.0, places=1)
+        # 原始 90 经标定 90×0.9+18.6=99.6，等级「优秀」
+        self.assertAlmostEqual(result2.total_score, 99.6, places=1)
         self.assertEqual(result2.grade, "优秀")
 
     def test_request_payload_and_to_dict(self):
