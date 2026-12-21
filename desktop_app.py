@@ -19,6 +19,7 @@ desktop_app.py
 from __future__ import annotations
 
 import os
+import json
 import shutil
 import math
 import sys
@@ -60,7 +61,7 @@ from PySide6.QtWidgets import (
 )
 
 import config
-from core import evaluate, evaluate_heuristic, parse_text_input, parse_upload
+from core import evaluate, parse_text_input, parse_upload, result_from_llm_response
 from model_store import ModelConfigError, ModelStore
 
 PRIMARY = "#2563EB"
@@ -1137,12 +1138,7 @@ class ResultPage(QWidget):
         grade.setObjectName("gradePill")
         grade.setAlignment(Qt.AlignmentFlag.AlignCenter)
         top.addWidget(grade)
-        if "fallback" in result.engine:
-            engine_text = "引擎：调用失败，已回退内置引擎"
-        elif result.engine.startswith("llm"):
-            engine_text = f"引擎：{model_label or '大模型'}"
-        else:
-            engine_text = "引擎：内置启发式引擎"
+        engine_text = f"引擎：{model_label or '大模型'}"
         self.engine_label = QLabel(engine_text)
         self.engine_label.setObjectName("engineChip")
         self.engine_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1762,12 +1758,7 @@ class MainWindow(QMainWindow):
         self.subtitle_label.setText(
             f"{result.document.filename}  ·  总分 {result.total_score:.1f} 分  ·  {result.grade}"
         )
-        if result.engine.startswith("llm"):
-            self.badge.setText(f"引擎：{self._pending_model_label}")
-        elif "fallback" in result.engine:
-            self.badge.setText("引擎：已回退内置引擎")
-        else:
-            self.badge.setText("引擎：内置启发式引擎")
+        self.badge.setText(f"引擎：{self._pending_model_label or '大模型'}")
 
     def _on_eval_failed(self, message: str) -> None:
         self._restore_evaluate_button()
@@ -2119,11 +2110,20 @@ def export_previews(out_dir: str) -> list[str]:
         window.open_settings()
         snap(window, "03_settings.png")
 
-        # 结果页预览用内置启发式引擎生成示例结果（不发起网络请求）
+        # 结果页预览用示例大模型 JSON 组装结果（不发起网络请求，无本地评分）
         with open(sample, "r", encoding="utf-8") as handle:
             demo_doc = parse_text_input(handle.read())
-        demo_result = evaluate_heuristic(demo_doc)
-        window._on_eval_succeeded(demo_result)
+        demo_content = json.dumps(
+            {
+                "dimensions": [
+                    {"key": d["key"], "score": 8.6, "comment": "示例大模型评语：论述较完整，结构较清晰。"}
+                    for d in config.DIMENSIONS
+                ]
+            },
+            ensure_ascii=False,
+        )
+        window._pending_model_label = "示例模型"
+        window._on_eval_succeeded(result_from_llm_response(demo_doc, demo_content))
         snap(window, "04_result.png")
 
         window.show_workspace()

@@ -77,11 +77,7 @@ def render_standalone_html(result: EvaluationResult) -> str:
     weaknesses = "、".join(html.escape(s) for s in result.weaknesses) or "各维度表现均衡"
     suggestions = "".join(f"<li>{html.escape(s)}</li>" for s in result.suggestions) or "<li>暂无</li>"
 
-    engine_label = {
-        "heuristic": "内置启发式引擎",
-        "llm": "大模型评估引擎",
-        "heuristic(fallback)": "内置引擎（大模型回退）",
-    }.get(result.engine, result.engine)
+    engine_label = "大模型评估引擎" if result.engine == "llm" else result.engine
 
     grade_color = {
         "优秀": "#16a34a", "良好": "#2563eb", "中等": "#d97706",

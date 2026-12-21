@@ -1,19 +1,62 @@
 # -*- coding: utf-8 -*-
 """
 test_core.py
-核心模块单元测试：解析、分析、评分、报告生成。
-运行： python -m pytest tests/ -q   （或直接 python tests/test_core.py）
+核心模块单元测试：解析、仅大模型评估、报告生成。
+运行： python -m unittest discover -s tests -v
 """
 
+import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import parse_text_input, evaluate, evaluate_heuristic
+import config
+from core import (
+    LLMEvaluationError,
+    evaluate,
+    parse_text_input,
+    result_from_llm_response,
+)
 from core.report import render_standalone_html, _radar_svg
 from core.document_parser import parse_upload
+
+
+def llm_content(scores=None):
+    scores = scores or {}
+    return json.dumps(
+        {
+            "dimensions": [
+                {
+                    "key": d["key"],
+                    "score": scores.get(d["key"], 8.0),
+                    "comment": f"{d['name']}的大模型评语示例，内容完整清晰。",
+                }
+                for d in config.DIMENSIONS
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _ok_response(content):
+    return _FakeResponse({"choices": [{"message": {"content": content}}]})
 
 
 class TestParser(unittest.TestCase):
@@ -43,7 +86,7 @@ class TestParser(unittest.TestCase):
             parse_text_input("   \n  ")
 
 
-class TestEvaluation(unittest.TestCase):
+class TestLLMEvaluation(unittest.TestCase):
     def setUp(self):
         self.good = parse_text_input(
             "# 标题\n\n## 一、引言\n随着技术发展，人工智能应用广泛。近年来相关研究增长迅速。\n\n"
@@ -51,50 +94,126 @@ class TestEvaluation(unittest.TestCase):
             "因此需要分析其影响机制。另一方面，数据隐私问题值得关注。\n\n"
             "## 三、结论\n综上，该技术意义重大，价值显著，未来可期。\n"
         )
-        self.poor = parse_text_input(
-            "人工智能很好。人工智能很棒。人工智能能看病。人工智能很快。"
-            "人工智能很好。人工智能很棒。人工智能能看病。人工智能很快。"
-        )
+        self.config = {
+            "enabled": True,
+            "api_base": "https://example.test/v1",
+            "api_key": "sk-test-dummy-key",
+            "model": "custom-model",
+            "timeout": 5,
+            "temperature": 0.2,
+        }
 
-    def test_score_range(self):
-        result = evaluate_heuristic(self.good)
+    def test_score_range_and_clamp(self):
+        content = llm_content({
+            "content_completeness": 12,
+            "logical_structure": -2,
+        })
+        with mock.patch("core.evaluator.urllib.request.urlopen", return_value=_ok_response(content)):
+            result = evaluate(self.good, self.config)
         self.assertTrue(0 <= result.total_score <= 100)
-        for d in result.dimensions:
-            self.assertTrue(0 <= d.score <= 10)
+        self.assertEqual(result.engine, "llm")
+        for dim in result.dimensions:
+            self.assertTrue(0 <= dim.score <= 10)
+        score_map = {d.key: d.score for d in result.dimensions}
+        self.assertEqual(score_map["content_completeness"], 10.0)
+        self.assertEqual(score_map["logical_structure"], 0.0)
 
     def test_weight_sum(self):
-        result = evaluate_heuristic(self.good)
-        total_weight = sum(d.weight for d in result.dimensions)
-        self.assertAlmostEqual(total_weight, 1.0, places=5)
+        with mock.patch("core.evaluator.urllib.request.urlopen", return_value=_ok_response(llm_content())):
+            result = evaluate(self.good, self.config)
+        self.assertAlmostEqual(sum(d.weight for d in result.dimensions), 1.0, places=5)
 
-    def test_good_beats_poor(self):
-        good_score = evaluate_heuristic(self.good).total_score
-        poor_score = evaluate_heuristic(self.poor).total_score
-        self.assertGreater(good_score, poor_score)
+    def test_weighted_total_and_grade(self):
+        scores = {
+            "content_completeness": 8,
+            "logical_structure": 6,
+            "language_expression": 7,
+            "factual_accuracy": 5,
+            "originality_depth": 9,
+            "format_compliance": 10,
+        }
+        with mock.patch(
+            "core.evaluator.urllib.request.urlopen", return_value=_ok_response(llm_content(scores))
+        ):
+            result = evaluate(self.good, self.config)
+        self.assertAlmostEqual(result.total_score, 76.0, places=1)
+        self.assertEqual(result.grade, "中等")
 
-    def test_grade_assignment(self):
-        result = evaluate_heuristic(self.good)
-        self.assertIn(result.grade, ["优秀", "良好", "中等", "及格", "待改进"])
+        with mock.patch(
+            "core.evaluator.urllib.request.urlopen",
+            return_value=_ok_response(llm_content({d["key"]: 9 for d in config.DIMENSIONS})),
+        ):
+            result2 = evaluate(self.good, self.config)
+        self.assertAlmostEqual(result2.total_score, 90.0, places=1)
+        self.assertEqual(result2.grade, "优秀")
 
-    def test_to_dict(self):
-        data = evaluate_heuristic(self.good).to_dict()
+    def test_request_payload_and_to_dict(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            return _ok_response(llm_content())
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(self.good, self.config)
+
+        self.assertEqual(captured["url"], "https://example.test/v1/chat/completions")
+        self.assertEqual(captured["headers"]["authorization"], "Bearer sk-test-dummy-key")
+        self.assertEqual(captured["body"]["model"], "custom-model")
+        self.assertEqual(len(captured["body"]["messages"]), 2)
+        self.assertIn(self.good.text[:20], captured["body"]["messages"][1]["content"])
+        self.assertEqual(captured["timeout"], 5)
+
+        data = result.to_dict()
         self.assertIn("total_score", data)
         self.assertIn("dimensions", data)
         self.assertEqual(len(data["dimensions"]), 6)
+        self.assertEqual(data["engine"], "llm")
         self.assertNotIn("text", data["document"])
+
+    def test_missing_config_raises(self):
+        with self.assertRaises(LLMEvaluationError):
+            evaluate(self.good, None)
+        with self.assertRaises(LLMEvaluationError):
+            evaluate(self.good, {"enabled": False})
+        with self.assertRaises(LLMEvaluationError):
+            evaluate(self.good, {"enabled": True, "api_key": "", "api_base": "https://x/v1", "model": "m"})
+
+    def test_network_failure_raises_without_local_fallback(self):
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=OSError("network down")):
+            with self.assertRaises(LLMEvaluationError) as ctx:
+                evaluate(self.good, self.config)
+        self.assertIn("大模型调用失败", str(ctx.exception))
+
+    def test_invalid_model_response_raises(self):
+        with mock.patch("core.evaluator.urllib.request.urlopen", return_value=_ok_response("not-json")):
+            with self.assertRaises(LLMEvaluationError):
+                evaluate(self.good, self.config)
+        with mock.patch(
+            "core.evaluator.urllib.request.urlopen",
+            return_value=_FakeResponse({"choices": []}),
+        ):
+            with self.assertRaises(LLMEvaluationError):
+                evaluate(self.good, self.config)
 
 
 class TestReport(unittest.TestCase):
+    def _result(self):
+        doc = parse_text_input("# 测试\n\n这是一段用于测试的文档内容。" * 20)
+        return result_from_llm_response(doc, llm_content())
+
     def test_standalone_html(self):
-        result = evaluate_heuristic(parse_text_input("# 测试\n\n这是一段用于测试的文档内容。" * 20))
-        html = render_standalone_html(result)
+        html = render_standalone_html(self._result())
         self.assertIn("<!DOCTYPE html>", html)
         self.assertIn("评估报告", html)
         self.assertIn("<svg", html)
+        self.assertIn("大模型评估引擎", html)
 
     def test_radar_svg(self):
-        result = evaluate_heuristic(parse_text_input("# 测试\n\n这是一段用于测试的文档内容。" * 20))
-        svg = _radar_svg(result.dimensions)
+        svg = _radar_svg(self._result().dimensions)
         self.assertIn("<svg", svg)
         self.assertIn("</svg>", svg)
 

@@ -61,7 +61,7 @@ gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
   - **API 地址**：OpenAI 兼容接口的 Base URL，评估时请求 `<API 地址>/chat/completions`；
   - **API Key**：仅保存在本机并以 Windows DPAPI 加密存储。
 - 添加后显示在「已接入模型 API」列表，可在「默认评估模型」下拉中切换当前评估模型；删除模型会同步从下拉与本地配置移除。
-- 未接入模型时点击「开始评估」会提示先添加模型 API；调用失败时 `core/evaluator.py` 自动回退内置启发式引擎并在结果中标注。
+- 未接入模型时点击「开始评估」会提示先添加模型 API；网络、鉴权或返回格式异常时抛出错误并在界面显示「评估失败」，**不会回退本地评分**（软件只通过大模型评估，已删除本地启发式引擎）。
 - 评估时文档正文会发送至用户填写的 API 地址，请自行确认服务商可信。
 
 ### 本地存储与隐私保护
@@ -102,13 +102,12 @@ llm_doc_evaluator/
 ├── core/
 │   ├── models.py             # 数据结构（dataclass）
 │   ├── document_parser.py    # TXT/DOCX/PDF 解析与编码兼容
-│   ├── analyzer.py           # 文本特征提取
-│   ├── evaluator.py          # 启发式评分 + 大模型评分 + 失败回退
+│   ├── evaluator.py          # 仅大模型评分：提示词、API 调用、JSON 解析、加权组装
 │   └── report.py             # 独立 HTML 报告与雷达图渲染（保留能力）
 ├── prompts/
 │   └── evaluation_prompt.md  # 大模型提示词留档（课程设计提交物）
 ├── tests/
-│   ├── test_core.py          # 核心单元测试（12 项）
+│   ├── test_core.py          # 核心单元测试（14 项）
 │   ├── test_desktop_app.py   # 桌面软件测试（12 项）
 │   ├── test_model_store.py   # 本地加密存储测试（5 项）
 │   └── test_launcher.py      # 启动器检查（4 项）
@@ -126,7 +125,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 33 项测试：`test_core` 12 项、`test_desktop_app` 12 项、`test_model_store` 5 项、`test_launcher` 4 项。覆盖文档解析、评分区间、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 35 项测试：`test_core` 14 项、`test_desktop_app` 12 项、`test_model_store` 5 项、`test_launcher` 4 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 

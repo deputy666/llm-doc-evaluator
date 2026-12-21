@@ -22,12 +22,21 @@ if HAS_PYSIDE6:
     from PySide6.QtWidgets import QLabel  # noqa: E402
 
     import desktop_app  # noqa: E402
-    from core import evaluate_heuristic  # noqa: E402
+    from core import result_from_llm_response  # noqa: E402
     from model_store import ModelStore  # noqa: E402
 
 
 SAMPLE_DOC = os.path.join(ROOT, "sample", "样本文档_良好.txt")
 TEST_KEY = "sk-test-key-123456"
+DEMO_LLM_JSON = (
+    '{"dimensions": ['
+    '{"key": "content_completeness", "score": 8.0, "comment": "内容完整，论述充分。"},'
+    '{"key": "logical_structure", "score": 8.0, "comment": "结构清晰，层次分明。"},'
+    '{"key": "language_expression", "score": 8.0, "comment": "语言流畅，表达自然。"},'
+    '{"key": "factual_accuracy", "score": 8.0, "comment": "数据充分，表述严谨。"},'
+    '{"key": "originality_depth", "score": 8.0, "comment": "分析深入，观点明确。"},'
+    '{"key": "format_compliance", "score": 8.0, "comment": "格式规范，排版整洁。"}]}'
+)
 
 
 @unittest.skipUnless(HAS_PYSIDE6, "PySide6 未安装，跳过桌面软件测试")
@@ -323,9 +332,7 @@ class TestDesktopApp(unittest.TestCase):
         def fake_evaluate(doc, llm_config):
             captured["doc"] = doc
             captured["cfg"] = llm_config
-            res = evaluate_heuristic(doc)
-            res.engine = "llm"
-            return res
+            return result_from_llm_response(doc, DEMO_LLM_JSON)
 
         with mock.patch.object(desktop_app, "evaluate", side_effect=fake_evaluate):
             self.window.evaluate_btn.click()
@@ -369,9 +376,7 @@ class TestDesktopApp(unittest.TestCase):
         def fake_evaluate(doc, llm_config):
             captured["doc"] = doc
             captured["cfg"] = llm_config
-            res = evaluate_heuristic(doc)
-            res.engine = "llm"
-            return res
+            return result_from_llm_response(doc, DEMO_LLM_JSON)
 
         with mock.patch.object(desktop_app, "evaluate", side_effect=fake_evaluate):
             self.window.evaluate_btn.click()

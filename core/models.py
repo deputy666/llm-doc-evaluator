@@ -55,7 +55,7 @@ class EvaluationResult:
     strengths: List[str] = field(default_factory=list)   # 优势维度
     weaknesses: List[str] = field(default_factory=list)  # 待改进维度
     suggestions: List[str] = field(default_factory=list) # 改进建议
-    engine: str = "heuristic"                # 评估引擎：heuristic / llm
+    engine: str = "llm"                      # 评估引擎：仅大模型 llm
     llm_raw_response: str = ""               # 大模型原始返回（便于审计）
 
     def to_dict(self) -> Dict[str, Any]:
