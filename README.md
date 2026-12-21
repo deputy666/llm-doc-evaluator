@@ -34,6 +34,8 @@ cd llm_doc_evaluator
 pip install -r requirements.txt -r requirements-ui.txt
 ```
 
+> 当前 `.venv` 已裁剪至约 95MB：卸载了已不用的 Flask 系依赖，并移除了 QML / Quick / Designer / SQL / 打印 / OpenGL / 翻译 / 元数据等本软件未使用的 Qt 组件，仅保留 QtCore / QtGui / QtWidgets 与必要插件。若删除该目录或后续要用其他 Qt 模块，按上面命令重建即可（或 `pip install --force-reinstall PySide6-Essentials` 恢复完整包）。
+
 2. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
 3. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
 4. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
