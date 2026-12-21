@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -173,6 +174,59 @@ class TestLLMEvaluation(unittest.TestCase):
         self.assertEqual(len(data["dimensions"]), 6)
         self.assertEqual(data["engine"], "llm")
         self.assertNotIn("text", data["document"])
+
+    def test_full_chat_completions_endpoint_is_not_doubled(self):
+        cfg = dict(self.config)
+        cfg["api_base"] = "https://example.test/v1/chat/completions/"
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            return _ok_response(llm_content())
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            evaluate(self.good, cfg)
+        self.assertEqual(captured["url"], "https://example.test/v1/chat/completions")
+
+    def test_bare_host_tries_v1_then_retries_on_405(self):
+        cfg = dict(self.config)
+        cfg["api_base"] = "https://gateway.test"
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, None)
+            return _ok_response(llm_content())
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(self.good, cfg)
+        self.assertEqual(result.engine, "llm")
+        self.assertEqual(
+            calls,
+            [
+                "https://gateway.test/v1/chat/completions",
+                "https://gateway.test/chat/completions",
+            ],
+        )
+
+    def test_http_405_error_message_hints_api_address(self):
+        def fake_urlopen(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, None)
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(LLMEvaluationError) as ctx:
+                evaluate(self.good, self.config)
+        message = str(ctx.exception)
+        self.assertIn("405", message)
+        self.assertIn("API 地址", message)
+
+    def test_invalid_api_base_scheme_raises(self):
+        cfg = dict(self.config)
+        cfg["api_base"] = "api.example.com/v1"
+        with self.assertRaises(LLMEvaluationError) as ctx:
+            evaluate(self.good, cfg)
+        self.assertIn("API 地址格式无效", str(ctx.exception))
 
     def test_missing_config_raises(self):
         with self.assertRaises(LLMEvaluationError):

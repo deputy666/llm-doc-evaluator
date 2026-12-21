@@ -61,7 +61,8 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
   - **API 地址**：OpenAI 兼容接口的 Base URL，评估时请求 `<API 地址>/chat/completions`；
   - **API Key**：仅保存在本机并以 Windows DPAPI 加密存储。
 - 添加后显示在「已接入模型 API」列表；设置页不设「默认评估模型」选择栏，最新添加的模型标记「使用中」并直接用于评估，删除后自动回退到前一个模型，本地配置同步更新。
-- 尚未评估时，工作区右侧不显示「评估维度」卡；首次评估成功后显示。
+- API 地址支持 Base URL（如 `…/v1`）或完整的 `…/chat/completions` 端点；未以 `/v1` 结尾时优先尝试 `/v1/chat/completions` 再尝试直接拼接，遇 404/405 自动切换候选；405 等错误会提示检查 API 地址与鉴权。
+- 尚未评估时，工作区右侧不显示「评估维度」卡；评估成功后显示。
 - 未接入模型时点击「开始评估」会提示先添加模型 API；网络、鉴权或返回格式异常时抛出错误并在界面显示「评估失败」，**不会回退本地评分**（软件只通过大模型评估，已删除本地启发式引擎）。
 - 评估时文档正文会发送至用户填写的 API 地址，请自行确认服务商可信。
 
@@ -112,7 +113,7 @@ llm_doc_evaluator/
 ├── prompts/
 │   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
 ├── tests/
-│   ├── test_core.py                    # 核心功能测试（14 项）
+│   ├── test_core.py                    # 核心功能测试（18 项）
 │   ├── test_ui_app.py                  # 界面层测试（12 项）
 │   ├── test_model_store.py             # 本地加密存储测试（5 项）
 │   └── test_launcher.py                # 启动器检查（6 项）
@@ -130,7 +131,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 37 项测试：`test_core` 14 项、`test_ui_app` 12 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 41 项测试：`test_core` 18 项、`test_ui_app` 12 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 

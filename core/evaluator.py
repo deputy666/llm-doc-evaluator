@@ -10,8 +10,10 @@ evaluator.py
 """
 
 import json
+import urllib.error
 import urllib.request
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from .models import DocumentInfo, DimensionScore, EvaluationResult
 from . import config
@@ -134,6 +136,50 @@ def result_from_llm_response(doc: DocumentInfo, content: str) -> EvaluationResul
     return assemble(doc, scores, llm_raw=content)
 
 
+def _chat_completion_urls(api_base: str) -> List[str]:
+    """把用户填写的 API 地址规范化为待尝试的 Chat Completions 端点。
+
+    支持：
+      - 完整端点：https://host/.../chat/completions（原样使用，不重复拼接）
+      - Base URL：https://host/v1 或 https://host/compatible-mode/v1
+        → 追加 /chat/completions
+      - 裸域名/不完整路径：额外尝试追加 /v1/chat/completions（如仅填 https://api.openai.com）
+    """
+    raw = api_base.strip()
+    parts = urlsplit(raw)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise LLMEvaluationError("API 地址格式无效，需以 http:// 或 https:// 开头")
+
+    path = parts.path.rstrip("/")
+    if path.lower().endswith("/chat/completions"):
+        paths = [path]
+    elif path.lower().endswith("/v1"):
+        paths = [path + "/chat/completions"]
+    else:
+        # 未以 /v1 结尾：优先 OpenAI 兼容网关常见的 /v1/chat/completions，再尝试直接拼接
+        paths = [path + "/v1/chat/completions", path + "/chat/completions"]
+
+    urls: List[str] = []
+    for candidate in paths:
+        url = urlunsplit((parts.scheme, parts.netloc, candidate, parts.query, ""))
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def _http_error_message(exc: urllib.error.HTTPError) -> str:
+    message = f"大模型调用失败：HTTP {exc.code} {exc.reason}"
+    if exc.code == 405:
+        message += "（接口拒绝该请求方法：请检查 API 地址是否为 OpenAI 兼容的 Base URL，如 …/v1，网页聊天地址不能作为 API 地址）"
+    elif exc.code == 404:
+        message += "（接口路径不存在：请检查 API 地址，可填 Base URL（如 …/v1）或完整 …/chat/completions 地址）"
+    elif exc.code in (401, 403):
+        message += "（鉴权失败：请检查 API Key 是否正确、是否拥有该模型权限）"
+    elif exc.code == 429:
+        message += "（请求过于频繁或额度不足，请稍后重试）"
+    return message
+
+
 def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
     """调用用户配置的 OpenAI 兼容接口；失败直接抛 LLMEvaluationError，不回退。"""
     api_base = str(llm_config.get("api_base") or "").strip()
@@ -142,6 +188,7 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
     if not api_base or not api_key or not model:
         raise LLMEvaluationError("模型 API 配置不完整（需要模型名称、API 地址与 API Key）")
 
+    urls = _chat_completion_urls(api_base)
     system_prompt, user_prompt = build_llm_prompt(doc)
     payload = {
         "model": model,
@@ -152,25 +199,33 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
         "temperature": llm_config.get("temperature", config.LLM_CONFIG["temperature"]),
         "response_format": {"type": "json_object"},
     }
-    url = api_base.rstrip("/") + "/chat/completions"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=llm_config.get("timeout", 60)) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-        content = result["choices"][0]["message"]["content"]
-    except LLMEvaluationError:
-        raise
-    except Exception as exc:  # 网络/鉴权/响应结构等异常直接上报
-        raise LLMEvaluationError(f"大模型调用失败：{exc}") from exc
-    return result_from_llm_response(doc, content)
+    body = json.dumps(payload).encode("utf-8")
+    timeout = llm_config.get("timeout", 60)
+
+    for index, url in enumerate(urls):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+            content = result["choices"][0]["message"]["content"]
+            return result_from_llm_response(doc, content)
+        except urllib.error.HTTPError as exc:
+            # 404/405 多为 Base URL / 路径不匹配：仅对剩余候选地址再试，不重试鉴权等错误
+            if exc.code in (404, 405) and index < len(urls) - 1:
+                continue
+            raise LLMEvaluationError(_http_error_message(exc)) from exc
+        except LLMEvaluationError:
+            raise
+        except Exception as exc:  # 网络/响应结构等异常直接上报
+            raise LLMEvaluationError(f"大模型调用失败：{exc}") from exc
 
 
 def evaluate(doc: DocumentInfo, llm_config: Dict[str, Any] = None) -> EvaluationResult:
