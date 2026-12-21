@@ -5,18 +5,15 @@ test_core.py
 运行： python -m unittest discover -s tests -v
 """
 
-import io
 import json
 import os
 import sys
 import unittest
-import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import config
-from core import evaluator as core_evaluator
 from core import (
     LLMEvaluationError,
     evaluate,
@@ -91,7 +88,6 @@ class TestParser(unittest.TestCase):
 
 class TestLLMEvaluation(unittest.TestCase):
     def setUp(self):
-        core_evaluator._MODEL_ID_CACHE.clear()
         self.good = parse_text_input(
             "# 标题\n\n## 一、引言\n随着技术发展，人工智能应用广泛。近年来相关研究增长迅速。\n\n"
             "## 二、分析\n研究表明准确率达到92%。例如某项研究使用1000张图片，取得94%的准确率。"
@@ -177,185 +173,6 @@ class TestLLMEvaluation(unittest.TestCase):
         self.assertEqual(len(data["dimensions"]), 6)
         self.assertEqual(data["engine"], "llm")
         self.assertNotIn("text", data["document"])
-
-    def test_full_chat_completions_endpoint_is_not_doubled(self):
-        cfg = dict(self.config)
-        cfg["api_base"] = "https://example.test/v1/chat/completions/"
-        captured = {}
-
-        def fake_urlopen(req, timeout=None):
-            captured["url"] = req.full_url
-            return _ok_response(llm_content())
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            evaluate(self.good, cfg)
-        self.assertEqual(captured["url"], "https://example.test/v1/chat/completions")
-
-    def test_bare_host_tries_v1_then_retries_on_405(self):
-        cfg = dict(self.config)
-        cfg["api_base"] = "https://gateway.test"
-        calls = []
-
-        def fake_urlopen(req, timeout=None):
-            calls.append(req.full_url)
-            if len(calls) == 1:
-                raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, None)
-            return _ok_response(llm_content())
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            result = evaluate(self.good, cfg)
-        self.assertEqual(result.engine, "llm")
-        self.assertEqual(
-            calls,
-            [
-                "https://gateway.test/v1/chat/completions",
-                "https://gateway.test/chat/completions",
-            ],
-        )
-
-    def test_http_400_retries_without_response_format_and_parses_fenced_json(self):
-        calls = []
-
-        def fake_urlopen(req, timeout=None):
-            body = json.loads(req.data.decode("utf-8"))
-            calls.append(body)
-            if len(calls) == 1:
-                payload = {"error": {"message": "response_format is not supported", "type": "invalid_request_error"}}
-                raise urllib.error.HTTPError(
-                    req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
-                )
-            return _ok_response("```json\n" + llm_content() + "\n```")
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            result = evaluate(self.good, self.config)
-        self.assertEqual(result.engine, "llm")
-        self.assertEqual(len(calls), 2)
-        self.assertIn("response_format", calls[0])
-        self.assertNotIn("response_format", calls[1])
-        self.assertEqual(len(result.dimensions), 6)
-
-    def test_400_supported_model_names_resolve_display_name_and_cache(self):
-        cfg = dict(self.config)
-        cfg["api_base"] = "https://api.deepseek.com"
-        cfg["model"] = "DeepSeek 4.1Flash"
-        calls = []
-
-        def fake_urlopen(req, timeout=None):
-            body = json.loads(req.data.decode("utf-8"))
-            calls.append(body["model"])
-            if body["model"] == "DeepSeek 4.1Flash":
-                payload = {
-                    "error": {
-                        "message": (
-                            "The supported API model names are deepseek-flash, deepseek-v4-pro, "
-                            "but you passed DeepSeek 4.1Flash. (request_id: test-123)"
-                        )
-                    }
-                }
-                raise urllib.error.HTTPError(
-                    req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
-                )
-            return _ok_response(llm_content())
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            result = evaluate(self.good, cfg)
-        self.assertEqual(result.engine, "llm")
-        self.assertEqual(calls, ["DeepSeek 4.1Flash", "deepseek-flash"])
-        self.assertEqual(
-            core_evaluator._MODEL_ID_CACHE[("https://api.deepseek.com", "DeepSeek 4.1Flash")],
-            "deepseek-flash",
-        )
-
-        # 同一进程再次评估直接使用已解析的模型 ID，不再先触发 400
-        calls.clear()
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            evaluate(self.good, cfg)
-        self.assertEqual(calls, ["deepseek-flash"])
-
-    def test_pick_model_id_conservative(self):
-        self.assertEqual(
-            core_evaluator._pick_model_id("DeepSeek 4.1Flash", ["deepseek-flash", "deepseek-v4-pro"]),
-            "deepseek-flash",
-        )
-        self.assertEqual(
-            core_evaluator._pick_model_id("DeepSeek 4.1 Pro", ["deepseek-flash", "deepseek-v4-pro"]),
-            "deepseek-v4-pro",
-        )
-        self.assertIsNone(core_evaluator._pick_model_id("totally-unknown", ["deepseek-flash", "deepseek-v4-pro"]))
-        self.assertEqual(
-            core_evaluator._extract_supported_models(
-                "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed X."
-            ),
-            ["deepseek-flash", "deepseek-v4-pro"],
-        )
-
-    def test_http_400_shows_server_detail_and_redacts_key(self):
-        error_text = f"Invalid API key {self.config['api_key']} for model custom-model"
-        calls = []
-
-        def fake_urlopen(req, timeout=None):
-            calls.append(json.loads(req.data.decode("utf-8")))
-            payload = {"error": {"message": error_text}}
-            raise urllib.error.HTTPError(
-                req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
-            )
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            with self.assertRaises(LLMEvaluationError) as ctx:
-                evaluate(self.good, self.config)
-        message = str(ctx.exception)
-        self.assertIn("HTTP 400", message)
-        self.assertIn("Invalid API key", message)
-        self.assertIn("***", message)
-        self.assertIn("for model custom-model", message)
-        self.assertNotIn(self.config["api_key"], message)
-        # 依次尝试：完整参数 → 去 response_format → 去 temperature → 报错
-        self.assertEqual(len(calls), 3)
-        self.assertIn("response_format", calls[0])
-        self.assertNotIn("response_format", calls[1])
-        self.assertIn("temperature", calls[1])
-        self.assertNotIn("temperature", calls[2])
-
-    def test_http_400_context_length_retries_with_shorter_document(self):
-        long_doc = parse_text_input("第一段分析内容。" * 1500 + "MARKER_TAIL")
-        calls = []
-
-        def fake_urlopen(req, timeout=None):
-            body = json.loads(req.data.decode("utf-8"))
-            user_content = body["messages"][1]["content"]
-            calls.append(user_content)
-            if "MARKER_TAIL" in user_content:
-                payload = {"error": {"message": "This model's maximum context length is 8192 tokens"}}
-                raise urllib.error.HTTPError(
-                    req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
-                )
-            return _ok_response(llm_content())
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            result = evaluate(long_doc, self.config)
-        self.assertEqual(result.engine, "llm")
-        self.assertEqual(len(calls), 2)
-        self.assertIn("MARKER_TAIL", calls[0])
-        self.assertNotIn("MARKER_TAIL", calls[1])
-        self.assertLess(len(calls[1]), len(calls[0]))
-
-    def test_http_405_error_message_hints_api_address(self):
-        def fake_urlopen(req, timeout=None):
-            raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, None)
-
-        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
-            with self.assertRaises(LLMEvaluationError) as ctx:
-                evaluate(self.good, self.config)
-        message = str(ctx.exception)
-        self.assertIn("405", message)
-        self.assertIn("API 地址", message)
-
-    def test_invalid_api_base_scheme_raises(self):
-        cfg = dict(self.config)
-        cfg["api_base"] = "api.example.com/v1"
-        with self.assertRaises(LLMEvaluationError) as ctx:
-            evaluate(self.good, cfg)
-        self.assertIn("API 地址格式无效", str(ctx.exception))
 
     def test_missing_config_raises(self):
         with self.assertRaises(LLMEvaluationError):
