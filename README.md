@@ -128,26 +128,15 @@ llm_doc_evaluator/
 ├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
 ├── prompts/
 │   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
-├── tests/
-│   ├── test_core.py                    # 核心功能测试（20 项）
-│   ├── test_ui_app.py                  # 界面层测试（14 项）
-│   ├── test_model_store.py             # 本地加密存储测试（5 项）
-│   └── test_launcher.py                # 启动器检查（6 项）
-├── sample/                             # 示例文档
 └── docs/
-    ├── 实验报告.docx                    # 实验报告（提交物）
-    └── ui_preview/                     # 预览图（文本 / 上传 / 设置 / 结果）
+    └── 实验报告.docx                    # 实验报告（提交物）
 ```
 
 ---
 
-## 五、测试
+## 五、测试与示例文件说明
 
-```bash
-python -m unittest discover -s tests -v
-```
-
-当前包含 45 项测试：`test_core` 20 项、`test_ui_app` 14 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析（含 PDF 断行整理与私有区字符清理）、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传校验（不复制副本、移除不删原文件）、主流模型预设选择与地址自动匹配、旧展示名迁移（`DeepSeek 4.1Flash` → `deepseek-flash`）、长文分段完整覆盖与超限截断提示、静态提示词前缀与缓存用量统计（DeepSeek/OpenAI 字段）、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页覆盖/缓存提示展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+为精简软件发布目录，`tests/`（单元测试）、`sample/`（示例文档）与 `docs/ui_preview/`（预览截图）已从软件目录移除，不影响程序正常运行。清理前最后一次全量测试为 45 项，全部通过（`test_core` 20 项、`test_ui_app` 14 项、`test_model_store` 5 项、`test_launcher` 6 项）；如需回归测试或示例文件，可从 Git 历史恢复对应文件。
 
 ---
 
