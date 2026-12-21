@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HAS_PYSIDE6 = importlib.util.find_spec("PySide6") is not None
 
 if HAS_PYSIDE6:
+    from PySide6.QtCore import Qt  # noqa: E402
     from PySide6.QtWidgets import QLabel  # noqa: E402
 
     import ui_sample  # noqa: E402
@@ -33,6 +34,20 @@ class TestUISample(unittest.TestCase):
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
+
+    def test_frameless_custom_titlebar_only_min_and_close(self):
+        flags = self.window.windowFlags()
+        self.assertTrue(flags & Qt.WindowType.FramelessWindowHint)
+        bar = self.window.title_bar
+        self.assertEqual(bar.height(), 42)
+        self.assertEqual(bar.title_label.text(), "文档评估系统")
+        self.assertTrue(bar.min_btn.isVisible())
+        self.assertTrue(bar.close_btn.isVisible())
+        self.assertEqual(bar.min_btn.toolTip(), "最小化")
+        self.assertEqual(bar.close_btn.toolTip(), "关闭")
+        self.assertFalse(hasattr(bar, "max_btn"))
+        self.assertEqual(bar.min_btn.toolTip(), "最小化")
+        self.assertEqual(len(bar.findChildren(ui_sample.WindowButton)), 2)
 
     def test_default_is_text_mode(self):
         self.assertEqual(self.window._mode, 0)

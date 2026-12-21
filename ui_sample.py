@@ -883,6 +883,114 @@ class SettingsPage(QWidget):
 
 
 # ---------------------------------------------------------------------------
+# 自定义标题栏（无边框窗口：蓝底 + 最小化 / 关闭，无最大化）
+# ---------------------------------------------------------------------------
+class WindowButton(QWidget):
+    """标题栏控制按钮：最小化 / 关闭。"""
+
+    clicked = Signal()
+
+    def __init__(self, kind: str, tooltip: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.kind = kind
+        self._hover = False
+        self.setFixedSize(46, 42)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._hover:
+            if self.kind == "close":
+                painter.fillRect(self.rect(), QColor("#E5484D"))
+            else:
+                painter.fillRect(self.rect(), QColor(255, 255, 255, 40))
+        pen = QPen(QColor("#FFFFFF"))
+        pen.setWidthF(1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        if self.kind == "minimize":
+            painter.drawLine(QPointF(cx - 6, cy), QPointF(cx + 6, cy))
+        else:
+            painter.drawLine(QPointF(cx - 5, cy - 5), QPointF(cx + 5, cy + 5))
+            painter.drawLine(QPointF(cx + 5, cy - 5), QPointF(cx - 5, cy + 5))
+
+
+class TitleBar(QWidget):
+    """自绘蓝色标题栏：可拖动窗口，右侧仅保留最小化与关闭。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("titleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedHeight(42)
+        self._drag_offset = None
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 0, 0, 0)
+        layout.setSpacing(8)
+
+        icon = QLabel()
+        icon.setFixedSize(16, 16)
+        icon.setPixmap(make_pixmap("text", "#FFFFFF", 16))
+        layout.addWidget(icon)
+
+        self.title_label = QLabel("文档评估系统")
+        self.title_label.setObjectName("titleBarTitle")
+        layout.addWidget(self.title_label)
+
+        chip = QLabel("UI 样板")
+        chip.setObjectName("titleBarChip")
+        chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(chip)
+        layout.addStretch(1)
+
+        self.min_btn = WindowButton("minimize", "最小化")
+        self.close_btn = WindowButton("close", "关闭")
+        layout.addWidget(self.min_btn)
+        layout.addWidget(self.close_btn)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            window = self.window()
+            self._drag_offset = event.globalPosition().toPoint() - window.frameGeometry().topLeft()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+
+# ---------------------------------------------------------------------------
 # 主窗口
 # ---------------------------------------------------------------------------
 class MainWindow(QMainWindow):
@@ -899,21 +1007,33 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle("文档评估系统 · UI 样板")
-        self.resize(1180, 760)
-        self.setMinimumSize(1020, 690)
+        self.resize(1180, 800)
+        self.setMinimumSize(1020, 720)
         self._mode = 0
         self._view = "workspace"
 
         root = QWidget()
         root.setObjectName("rootWidget")
         self.setCentralWidget(root)
-        root_layout = QHBoxLayout(root)
+        root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        root_layout.addWidget(self._build_sidebar())
-        root_layout.addWidget(self._build_main(), 1)
+        self.title_bar = TitleBar()
+        self.title_bar.min_btn.clicked.connect(self.showMinimized)
+        self.title_bar.close_btn.clicked.connect(self.close)
+        root_layout.addWidget(self.title_bar)
+
+        content = QWidget()
+        content.setObjectName("contentArea")
+        content_layout = QHBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        content_layout.addWidget(self._build_sidebar())
+        content_layout.addWidget(self._build_main(), 1)
+        root_layout.addWidget(content, 1)
 
         self.text_page.editor.textChanged.connect(self._on_text_changed)
         self.upload_page.fileChanged.connect(self._on_file_changed)
@@ -1239,6 +1359,19 @@ def build_stylesheet() -> str:
         font-size: 13px;
     }}
     QWidget#rootWidget {{ background: #F3F7FD; }}
+    QWidget#titleBar {{
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2F6FED, stop:1 #2563EB);
+    }}
+    QLabel#titleBarTitle {{ color: #FFFFFF; font-size: 13px; font-weight: 600; }}
+    QLabel#titleBarChip {{
+        color: #FFFFFF;
+        background: #4C85F1;
+        border-radius: 9px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QWidget#contentArea {{ background: transparent; }}
     QFrame#sidebar {{
         background: #FFFFFF;
         border-right: 1px solid #E4ECF7;
