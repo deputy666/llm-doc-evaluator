@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import config
+from core import evaluator as core_evaluator
 from core import (
     LLMEvaluationError,
     evaluate,
@@ -90,6 +91,7 @@ class TestParser(unittest.TestCase):
 
 class TestLLMEvaluation(unittest.TestCase):
     def setUp(self):
+        core_evaluator._MODEL_ID_CACHE.clear()
         self.good = parse_text_input(
             "# 标题\n\n## 一、引言\n随着技术发展，人工智能应用广泛。近年来相关研究增长迅速。\n\n"
             "## 二、分析\n研究表明准确率达到92%。例如某项研究使用1000张图片，取得94%的准确率。"
@@ -231,6 +233,61 @@ class TestLLMEvaluation(unittest.TestCase):
         self.assertIn("response_format", calls[0])
         self.assertNotIn("response_format", calls[1])
         self.assertEqual(len(result.dimensions), 6)
+
+    def test_400_supported_model_names_resolve_display_name_and_cache(self):
+        cfg = dict(self.config)
+        cfg["api_base"] = "https://api.deepseek.com"
+        cfg["model"] = "DeepSeek 4.1Flash"
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            body = json.loads(req.data.decode("utf-8"))
+            calls.append(body["model"])
+            if body["model"] == "DeepSeek 4.1Flash":
+                payload = {
+                    "error": {
+                        "message": (
+                            "The supported API model names are deepseek-flash, deepseek-v4-pro, "
+                            "but you passed DeepSeek 4.1Flash. (request_id: test-123)"
+                        )
+                    }
+                }
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
+                )
+            return _ok_response(llm_content())
+
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = evaluate(self.good, cfg)
+        self.assertEqual(result.engine, "llm")
+        self.assertEqual(calls, ["DeepSeek 4.1Flash", "deepseek-flash"])
+        self.assertEqual(
+            core_evaluator._MODEL_ID_CACHE[("https://api.deepseek.com", "DeepSeek 4.1Flash")],
+            "deepseek-flash",
+        )
+
+        # 同一进程再次评估直接使用已解析的模型 ID，不再先触发 400
+        calls.clear()
+        with mock.patch("core.evaluator.urllib.request.urlopen", side_effect=fake_urlopen):
+            evaluate(self.good, cfg)
+        self.assertEqual(calls, ["deepseek-flash"])
+
+    def test_pick_model_id_conservative(self):
+        self.assertEqual(
+            core_evaluator._pick_model_id("DeepSeek 4.1Flash", ["deepseek-flash", "deepseek-v4-pro"]),
+            "deepseek-flash",
+        )
+        self.assertEqual(
+            core_evaluator._pick_model_id("DeepSeek 4.1 Pro", ["deepseek-flash", "deepseek-v4-pro"]),
+            "deepseek-v4-pro",
+        )
+        self.assertIsNone(core_evaluator._pick_model_id("totally-unknown", ["deepseek-flash", "deepseek-v4-pro"]))
+        self.assertEqual(
+            core_evaluator._extract_supported_models(
+                "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed X."
+            ),
+            ["deepseek-flash", "deepseek-v4-pro"],
+        )
 
     def test_http_400_shows_server_detail_and_redacts_key(self):
         error_text = f"Invalid API key {self.config['api_key']} for model custom-model"

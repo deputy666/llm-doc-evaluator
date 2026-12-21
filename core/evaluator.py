@@ -9,6 +9,7 @@ evaluator.py
     - 网络、鉴权、返回格式等任何异常都会抛出 LLMEvaluationError，由界面提示失败。
 """
 
+import difflib
 import json
 import re
 import urllib.error
@@ -241,6 +242,58 @@ def _http_error_message(exc: urllib.error.HTTPError, detail: str = "") -> str:
     return message
 
 
+def _extract_supported_models(detail: str) -> List[str]:
+    """从 400 错误信息中提取服务端声明的可用模型 ID 列表。
+
+    例：The supported API model names are deepseek-flash, deepseek-v4-pro,
+    but you passed DeepSeek 4.1Flash.
+    """
+    match = re.search(
+        r"supported\s+(?:api\s+)?models?(?:\s+names?)?\s+(?:are|is)\s+(.+?)"
+        r"(?:,\s*but\s+you\s+passed|[.;]|$)",
+        detail,
+        re.IGNORECASE,
+    )
+    if not match:
+        return []
+    raw = match.group(1)
+    names = []
+    for item in re.split(r"\s*,\s*|\s+and\s+|、|；", raw):
+        name = item.strip().strip("\"'` ")
+        if name and len(name) <= 80 and name not in names:
+            names.append(name)
+    return names
+
+
+def _pick_model_id(requested: str, supported: List[str]) -> str | None:
+    """按归一化相似度从服务端支持列表中选择最匹配的模型 ID；不确定时返回 None。"""
+    req_norm = re.sub(r"[^a-z0-9]", "", requested.lower())
+    if not req_norm:
+        return None
+    scored = []
+    for candidate in supported:
+        cand_norm = re.sub(r"[^a-z0-9]", "", candidate.lower())
+        if not cand_norm:
+            continue
+        score = 1.0 if cand_norm == req_norm else difflib.SequenceMatcher(
+            None, req_norm, cand_norm
+        ).ratio()
+        scored.append((score, candidate))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_score, best_name = scored[0]
+    if best_score < 0.72:
+        return None
+    if len(scored) > 1 and best_score - scored[1][0] < 0.05:
+        return None
+    return best_name
+
+
+# 记录「用户填写的模型名 → 服务端实际接受的模型 ID」映射（仅内存，不含凭据）
+_MODEL_ID_CACHE: Dict[Tuple[str, str], str] = {}
+
+
 def _request_llm_content(
     url: str,
     api_key: str,
@@ -272,6 +325,8 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
     urls = _chat_completion_urls(api_base)
     timeout = llm_config.get("timeout", 60)
     temperature = llm_config.get("temperature", config.LLM_CONFIG["temperature"])
+    cache_key = (api_base.lower(), model)
+    model_override: str | None = _MODEL_ID_CACHE.get(cache_key)
     url_index = 0
     use_response_format = True
     use_temperature = True
@@ -281,7 +336,7 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
         url = urls[url_index]
         system_prompt, user_prompt = build_llm_prompt(doc, text_limit)
         payload: Dict[str, Any] = {
-            "model": model,
+            "model": model_override or model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -294,6 +349,8 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
 
         try:
             content = _request_llm_content(url, api_key, payload, timeout)
+            if model_override:
+                _MODEL_ID_CACHE[cache_key] = model_override
             return result_from_llm_response(doc, content)
         except urllib.error.HTTPError as exc:
             detail = _extract_http_error_detail(exc, api_key)
@@ -301,6 +358,13 @@ def call_llm(doc: DocumentInfo, llm_config: Dict[str, Any]) -> EvaluationResult:
             if exc.code in (404, 405) and url_index < len(urls) - 1:
                 url_index += 1
                 continue
+            # 400：模型名不是服务端可用的 model ID 时，从服务端支持列表匹配后重试一次
+            if exc.code == 400 and model_override is None:
+                supported = _extract_supported_models(detail)
+                matched_model = _pick_model_id(model, supported) if supported else None
+                if matched_model and matched_model.lower() != model.lower():
+                    model_override = matched_model
+                    continue
             # 400 且提示上下文超长：按更短文档截断重试（先于参数兼容重试，避免多余请求）
             if exc.code == 400 and _is_context_length_error(detail):
                 next_limits = [n for n in FALLBACK_PROMPT_CHARS if n < text_limit and n < len(doc.text)]
