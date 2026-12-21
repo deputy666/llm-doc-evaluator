@@ -23,20 +23,19 @@
 
 ## 二、快速开始
 
-### 🖥️ 桌面版（推荐，无需安装 Python）
+### 🖥️ 桌面版启动器（轻量 exe，需本机 Python 环境）
 
-进入 `dist/` 目录，**双击 `文档评估系统.exe`** 即可：程序会自动启动本地服务并打开浏览器界面。关闭弹出的黑色控制台窗口即可退出程序。
+`文档评估系统.exe` 只有约 18KB，是原生 C 写成的启动器，**不内嵌源码和依赖**，只负责查找 Python 并调用同目录下的 `launcher.py`。使用前提：
 
-> 首次运行如被 Windows Defender 拦截，选择"更多信息"→"仍要运行"（PyInstaller 打包程序常见提示，非病毒）。
-> 若浏览器未自动打开，手动访问控制台中显示的 `http://127.0.0.1:5000`。
-> 可将 exe 单独复制到任意 Windows 电脑使用，无需 Python 环境。
+1. 已安装 Python 3，并在 `llm_doc_evaluator` 目录执行过 `pip install -r requirements.txt`（或在目录内创建 `.venv` 虚拟环境并安装依赖）；
+2. 保持 `文档评估系统.exe` 与 `launcher.py`、`app.py` 等文件在同一目录，不能只拷贝 exe。
 
-如需重新打包桌面版：
+双击 exe 会启动本地服务并自动打开浏览器；关闭弹出的黑色控制台窗口即可退出。查找 Python 的顺序：环境变量 `DOC_EVAL_PYTHON` → `.venv\Scripts\python.exe` → `python\python.exe` → PATH 中的 `python.exe` / `py.exe`。
+
+如需重新编译启动器（MinGW-w64）：
 
 ```bash
-pip install pyinstaller
-python -m PyInstaller build.spec --noconfirm
-# 产物：dist/文档评估系统.exe
+gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
 ```
 
 ### 💻 源码版（开发者）
@@ -88,6 +87,8 @@ python app.py
 llm_doc_evaluator/
 ├── app.py                    # Flask 入口与路由
 ├── config.py                 # 评估维度、权重、上传限制、LLM 配置
+├── launcher.py               # 桌面启动逻辑：启动服务并打开浏览器
+├── launcher.c                # 轻量 exe 启动器源码（调用同目录 launcher.py）
 ├── requirements.txt          # 依赖清单
 ├── core/
 │   ├── models.py             # 数据结构（dataclass）
@@ -104,7 +105,8 @@ llm_doc_evaluator/
 ├── prompts/
 │   └── evaluation_prompt.md  # 大模型提示词留档（课程设计提交物）
 ├── tests/
-│   └── test_core.py          # 单元测试（12 项）
+│   └── test_core.py          # 核心单元测试（12 项）
+├── tests/test_launcher.py    # 启动器产物检查（3 项）
 ├── sample/                   # 示例文档
 └── docs/
     └── 实验报告.docx          # 实验报告（提交物）
@@ -128,7 +130,7 @@ llm_doc_evaluator/
 python -m unittest tests.test_core -v
 ```
 
-当前包含 12 项单元测试，覆盖文档解析、编码兼容、评分区间、权重校验、优劣文档区分、报告生成等。
+当前包含 15 项单元测试（`test_core` 12 项 + `test_launcher` 3 项），覆盖文档解析、编码兼容、评分区间、权重校验、优劣文档区分、报告生成，以及启动器 exe 体积与委托调用约定。
 
 ---
 

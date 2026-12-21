@@ -1,12 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller 打包配置 —— 大模型生成文档评估系统（桌面版）。
+[已弃用] PyInstaller 打包配置 —— 会把源码与依赖整体打进单文件 exe（约 17MB）。
 
-打包命令：
+现行方案已改为轻量原生启动器 launcher.c（约 18KB，不内嵌源码），
+编译命令见 README.md「桌面版启动器」一节。
+
+历史打包命令：
     python -m PyInstaller build.spec --noconfirm
 
-产物：
-    dist/文档评估系统.exe   —— 单文件可执行程序，双击即可运行
+历史产物：
+    dist/文档评估系统.exe   —— 已废弃，请勿再用本文件覆盖根目录的轻量 exe
 """
 
 from PyInstaller.utils.hooks import collect_data_files
