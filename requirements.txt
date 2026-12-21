@@ -1,0 +1,6 @@
+# 大模型生成文档评估系统 - 依赖清单
+# 安装：pip install -r requirements.txt
+
+Flask>=3.0          # Web 框架
+python-docx>=1.1    # DOCX 文档解析
+pypdf>=4.0          # PDF 文档解析
