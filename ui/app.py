@@ -6,7 +6,7 @@ ui/app.py
 职责：
     - 仅负责界面展示与交互（主窗口、页面、控件、样式、预览图导出）；
     - 业务功能统一放在 core/（大模型调用与评估、文档解析、上传落盘、本地加密存储、配置）；
-    - 文本输入 / 上传文件（上传文件会复制保存到 uploads/ 目录）；
+    - 文本输入 / 上传文件（上传文件仅校验格式与大小，直接读取原文件，不复制保存）；
     - 主流模型通过下拉选择，接口地址自动匹配，只需填写对应 API Key；配置仅保存在本机；
     - 评估结果在软件内以评分环、维度卡片与改进建议展示。
 
@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (
 from core import config
 from core import evaluate, parse_text_input, parse_upload, result_from_llm_response
 from core.model_store import ModelConfigError, ModelStore
-from core.uploads import format_size, save_upload_file
+from core.uploads import format_size, validate_upload_file
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -75,7 +75,6 @@ MUTED = "#64748B"
 ICON_IDLE = "#64748B"
 
 DIMENSIONS = [(d["name"], int(round(d["weight"] * 100))) for d in config.DIMENSIONS]
-UPLOAD_DIR = config.UPLOAD_FOLDER
 MASKED_KEY = "••••••••••••"
 
 
@@ -511,11 +510,9 @@ class UploadPage(QWidget):
     fileChanged = Signal()
     uploadError = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None, upload_dir: str | None = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.current_file: str | None = None
-        self.source_file: str | None = None
-        self.upload_dir = upload_dir or UPLOAD_DIR
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -585,38 +582,21 @@ class UploadPage(QWidget):
             self.set_file(path)
 
     def set_file(self, path: str) -> None:
-        """选择/拖入文件后复制保存到 uploads 目录，仅记录保存后的路径。"""
+        """选择/拖入文件后校验格式与大小，直接记录原文件路径，不复制落盘。"""
         try:
-            saved = save_upload_file(path, self.upload_dir)
+            ext, size = validate_upload_file(path)
         except Exception as exc:
             self.uploadError.emit(str(exc))
             return
-        self._discard_saved_file()
-        self.source_file = path
-        self.current_file = saved
-        name = os.path.basename(saved)
-        ext = os.path.splitext(name)[1].lstrip(".").upper() or "文件"
-        try:
-            size_text = format_size(os.path.getsize(saved))
-        except OSError:
-            size_text = "未知大小"
+        self.current_file = path
+        name = os.path.basename(path)
         self.file_name.setText(name)
-        self.file_meta.setText(f"{ext} 文档  ·  {size_text}  ·  已保存至 uploads/")
+        self.file_meta.setText(f"{ext} 文档  ·  {format_size(size)}  ·  已就绪")
         self.file_row.setVisible(True)
         self.fileChanged.emit()
 
-    def _discard_saved_file(self) -> None:
-        if self.current_file:
-            try:
-                if os.path.isfile(self.current_file):
-                    os.remove(self.current_file)
-            except OSError:
-                pass
-
     def clear_file(self) -> None:
-        self._discard_saved_file()
         self.current_file = None
-        self.source_file = None
         self.file_row.setVisible(False)
         self.fileChanged.emit()
 
@@ -1330,11 +1310,11 @@ class MainWindow(QMainWindow):
         ),
         (
             "上传文件",
-            "上传本地文档，支持 TXT、DOCX、PDF 格式，文件会保存到 uploads 目录后评估",
+            "上传本地文档，支持 TXT、DOCX、PDF 格式，文件仅本地读取用于评估",
         ),
     ]
 
-    def __init__(self, upload_dir: str | None = None, config_path: str | None = None) -> None:
+    def __init__(self, config_path: str | None = None) -> None:
         super().__init__()
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle("文档评估系统")
@@ -1342,7 +1322,6 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1020, 720)
         self._mode = 0
         self._view = "workspace"
-        self._upload_dir = upload_dir
         self._worker: EvaluationWorker | None = None
         self._pending_model_label = ""
         self._has_evaluated = False
@@ -1471,7 +1450,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.text_page = TextPage()
-        self.upload_page = UploadPage(upload_dir=self._upload_dir)
+        self.upload_page = UploadPage()
         self.stack.addWidget(self.text_page)
         self.stack.addWidget(self.upload_page)
         card_layout.addWidget(self.stack, 1)
@@ -1614,7 +1593,7 @@ class MainWindow(QMainWindow):
         else:
             self.tip_label.setText(
                 "支持 TXT、DOCX、PDF 三种格式，单个文件不超过 10MB。\n\n"
-                "选择的文件会复制保存到 uploads 目录，可随时移除并重新选择。"
+                "选择的文件仅本地读取用于评估，可随时移除并重新选择。"
             )
             self.tip_chip.setText("当前：上传文件")
             self._on_file_changed()
@@ -1641,7 +1620,7 @@ class MainWindow(QMainWindow):
             return
         path = self.upload_page.current_file
         if path:
-            self._set_status(f"已保存至 uploads/{os.path.basename(path)}，等待评估", "idle")
+            self._set_status(f"已选择：{os.path.basename(path)}，等待评估", "idle")
         else:
             self._set_status("等待选择文件", "idle")
 
@@ -2036,11 +2015,8 @@ def export_previews(out_dir: str) -> list[str]:
     """导出界面预览图（文本 / 上传 / 设置 / 评估结果），便于评审与回归对比。"""
     app = create_app(sys.argv[:1])
     os.makedirs(out_dir, exist_ok=True)
-    tmp_upload = tempfile.mkdtemp(prefix="doc_eval_preview_")
-    window = MainWindow(
-        upload_dir=tmp_upload,
-        config_path=os.path.join(tmp_upload, "config.json"),
-    )
+    tmp_dir = tempfile.mkdtemp(prefix="doc_eval_preview_")
+    window = MainWindow(config_path=os.path.join(tmp_dir, "config.json"))
     window.show()
     for _ in range(6):
         app.processEvents()
@@ -2086,7 +2062,7 @@ def export_previews(out_dir: str) -> list[str]:
         window.show_workspace()
     finally:
         window.close()
-        shutil.rmtree(tmp_upload, ignore_errors=True)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     return outputs
 
 

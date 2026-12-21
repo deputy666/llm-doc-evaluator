@@ -106,8 +106,6 @@ GRADE_BANDS = [
 ALLOWED_EXTENSIONS = {"txt", "docx", "pdf"}
 MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 单次上传最大 10MB
 MAX_TEXT_LENGTH = 200000  # 直接输入文本最大字符数
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 
 # ---------------------------------------------------------------------------
 # 大模型接口配置

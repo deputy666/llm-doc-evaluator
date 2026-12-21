@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""UI 层测试（ui/app.py）：模式切换、上传落盘、自建模型 API、本机加密存储、评估流程与结果页。"""
+"""UI 层测试（ui/app.py）：模式切换、上传校验（不落盘）、模型预设 API、本机加密存储、评估流程与结果页。"""
 
 import importlib.util
 import os
@@ -47,11 +47,9 @@ class TestDesktopApp(unittest.TestCase):
         cls.app = ui_app.create_app([])
 
     def setUp(self):
-        self.upload_dir = tempfile.mkdtemp(prefix="doc_eval_test_")
-        self.config_path = os.path.join(self.upload_dir, "config.json")
-        self.window = ui_app.MainWindow(
-            upload_dir=self.upload_dir, config_path=self.config_path
-        )
+        self.temp_dir = tempfile.mkdtemp(prefix="doc_eval_test_")
+        self.config_path = os.path.join(self.temp_dir, "config.json")
+        self.window = ui_app.MainWindow(config_path=self.config_path)
         self.window.show()
         self.app.processEvents()
 
@@ -61,7 +59,7 @@ class TestDesktopApp(unittest.TestCase):
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
-        shutil.rmtree(self.upload_dir, ignore_errors=True)
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     # -- helpers ------------------------------------------------------------
     def _add_api(
@@ -272,9 +270,7 @@ class TestDesktopApp(unittest.TestCase):
         self.window.deleteLater()
         self.app.processEvents()
 
-        self.window = ui_app.MainWindow(
-            upload_dir=self.upload_dir, config_path=self.config_path
-        )
+        self.window = ui_app.MainWindow(config_path=self.config_path)
         self.window.show()
         self.app.processEvents()
         self.assertEqual(self.window.badge.text(), "当前模型：GLM-5.3")
@@ -305,9 +301,7 @@ class TestDesktopApp(unittest.TestCase):
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
-        self.window = ui_app.MainWindow(
-            upload_dir=self.upload_dir, config_path=self.config_path
-        )
+        self.window = ui_app.MainWindow(config_path=self.config_path)
         self.window.show()
         self.app.processEvents()
         self.assertEqual(self.window.badge.text(), "当前模型：DeepSeek 4.1 Flash")
@@ -335,7 +329,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.text_page.editor.toPlainText(), "保留的输入内容")
         self.assertFalse(self.window.settings_btn._active)
 
-    def test_upload_saves_file_to_folder_and_clear_removes(self):
+    def test_upload_validates_in_place_without_copying(self):
         self.window.set_mode(1)
         page = self.window.upload_page
         self.assertTrue(page.file_row.isHidden())
@@ -343,20 +337,21 @@ class TestDesktopApp(unittest.TestCase):
         self.window.evaluate_btn.click()
         self.assertIn("请先选择", self.window.status_label.text())
 
+        before = set(os.listdir(self.temp_dir))
         page.set_file(SAMPLE_DOC)
         self.app.processEvents()
         self.assertFalse(page.file_row.isHidden())
         self.assertEqual(page.file_name.text(), "样本文档_良好.txt")
-        self.assertIn("已保存至 uploads/", page.file_meta.text())
-        self.assertIn("已保存至 uploads/", self.window.status_label.text())
-        saved = page.current_file
-        self.assertIsNotNone(saved)
-        self.assertTrue(os.path.isfile(saved))
-        self.assertTrue(os.path.abspath(saved).startswith(os.path.abspath(self.upload_dir)))
+        self.assertIn("已就绪", page.file_meta.text())
+        self.assertNotIn("uploads", page.file_meta.text())
+        self.assertIn("已选择：样本文档_良好.txt", self.window.status_label.text())
+        # 直接使用原文件路径，不复制副本、不改动源文件
+        self.assertEqual(page.current_file, SAMPLE_DOC)
+        self.assertEqual(set(os.listdir(self.temp_dir)), before)
         self.assertTrue(os.path.isfile(SAMPLE_DOC))
 
-        # 非法格式不落盘且提示
-        bad = os.path.join(self.upload_dir, "unsupported.md")
+        # 非法格式不通过且不改变当前选择
+        bad = os.path.join(self.temp_dir, "unsupported.md")
         with open(bad, "w", encoding="utf-8") as handle:
             handle.write("demo")
         page.clear_file()
@@ -365,14 +360,12 @@ class TestDesktopApp(unittest.TestCase):
         self.assertIn("上传失败", self.window.status_label.text())
         self.assertIsNone(page.current_file)
 
-        # 再次上传后清除，保存副本同时删除
+        # 移除选择仅清空界面状态，不删除原文件
         page.set_file(SAMPLE_DOC)
-        saved2 = page.current_file
-        self.assertTrue(os.path.isfile(saved2))
         page.clear_file()
-        self.assertFalse(os.path.isfile(saved2))
         self.assertTrue(page.file_row.isHidden())
         self.assertIsNone(page.current_file)
+        self.assertTrue(os.path.isfile(SAMPLE_DOC))
 
     def test_text_evaluate_success_shows_result_and_back(self):
         self._add_api(preset_key="deepseek-flash")
@@ -424,11 +417,11 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(self.window.text_page.editor.toPlainText(), sample_text)
         self.assertEqual(self.window.badge.text(), "当前模型：DeepSeek 4.1 Flash")
 
-    def test_upload_evaluate_uses_saved_file(self):
+    def test_upload_evaluate_uses_selected_file(self):
         self._add_api()
         self.window.set_mode(1)
         self.window.upload_page.set_file(SAMPLE_DOC)
-        saved_name = os.path.basename(self.window.upload_page.current_file)
+        selected_name = os.path.basename(SAMPLE_DOC)
 
         captured = {}
 
@@ -442,9 +435,9 @@ class TestDesktopApp(unittest.TestCase):
             self.assertTrue(self._wait_until(lambda: self.window._view == "result"))
 
         self.assertEqual(captured["doc"].source_type, "txt")
-        self.assertEqual(captured["doc"].filename, saved_name)
+        self.assertEqual(captured["doc"].filename, selected_name)
         self.assertEqual(captured["cfg"]["model"], "deepseek-flash")
-        self.assertEqual(self.window.result_page.result.document.filename, saved_name)
+        self.assertEqual(self.window.result_page.result.document.filename, selected_name)
 
     def test_evaluate_failure_restores_button(self):
         self._add_api()

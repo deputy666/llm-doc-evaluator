@@ -14,7 +14,7 @@
 |---|---|
 | 蓝白简约桌面界面 | 无边框窗口 + 自绘蓝色标题栏（最小化 / 关闭），左上角切换输入方式，左下角齿轮进入内嵌设置页 |
 | 文本输入 | 直接粘贴或输入文档正文，实时字数统计 |
-| 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），文件复制保存到 `uploads/` 目录 |
+| 上传文件 | 拖拽或选择 TXT / DOCX / PDF（≤10MB），仅校验格式与大小并直接从原路径读取，不复制保存副本 |
 | 在线模型评估 | 下拉选择内置主流模型预设（14 项），接口地址与模型 ID 自动匹配，只需填写对应 API Key；最新接入项用于评估 |
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
 | 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议 |
@@ -107,7 +107,7 @@ llm_doc_evaluator/
 │   ├── __init__.py
 │   ├── evaluator.py                    # 大模型调用与评分：提示词、HTTP 请求、JSON 解析、加权组装
 │   ├── document_parser.py              # TXT/DOCX/PDF 解析与编码兼容
-│   ├── uploads.py                      # 上传文件校验、复制保存到 uploads/
+│   ├── uploads.py                      # 上传文件校验（格式与大小，不复制落盘）
 │   ├── model_store.py                  # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
 │   ├── config.py                       # 评估维度、权重、上传限制、14 项主流模型预设 MODEL_PRESETS
 │   ├── models.py                       # 数据结构（dataclass）
@@ -117,7 +117,6 @@ llm_doc_evaluator/
 ├── 文档评估系统.exe                     # 编译产物（约 18KB）
 ├── requirements.txt                    # 核心依赖（python-docx、pypdf）
 ├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
-├── uploads/                            # 上传文件保存目录（内容不入库，仅保留 .gitkeep）
 ├── prompts/
 │   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
 ├── tests/
@@ -139,7 +138,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 38 项测试：`test_core` 14 项、`test_ui_app` 13 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、主流模型预设选择与地址自动匹配、旧展示名迁移（`DeepSeek 4.1Flash` → `deepseek-flash`）、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 38 项测试：`test_core` 14 项、`test_ui_app` 13 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传校验（不复制副本、移除不删原文件）、主流模型预设选择与地址自动匹配、旧展示名迁移（`DeepSeek 4.1Flash` → `deepseek-flash`）、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 
@@ -147,7 +146,7 @@ python -m unittest discover -s tests -v
 
 - 本地配置只保存于本机 `%APPDATA%\DocEvaluator\config.json`，API Key 已通过 Windows DPAPI 加密；配置文件不进入 Git 仓库。
 - 请勿在截图、录屏或代码中粘贴真实 Key；如需分享配置，请删除本机配置文件。
-- 上传文件保存在 `uploads/` 目录，移除选择时会删除保存副本；该目录内容已被 Git 忽略。
+- 上传文件不会被复制或保存到软件目录，评估时直接从你选择的原路径读取，移除选择也不会删除原文件。
 
 ---
 
