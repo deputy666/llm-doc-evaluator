@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""桌面软件测试：模式切换、上传落盘、自建模型 API、本机加密存储、真实评估流程与结果页。"""
+"""UI 层测试（ui/app.py）：模式切换、上传落盘、自建模型 API、本机加密存储、评估流程与结果页。"""
 
 import importlib.util
 import os
@@ -21,9 +21,9 @@ if HAS_PYSIDE6:
     from PySide6.QtCore import Qt  # noqa: E402
     from PySide6.QtWidgets import QLabel  # noqa: E402
 
-    import desktop_app  # noqa: E402
+    from ui import app as ui_app  # noqa: E402
     from core import result_from_llm_response  # noqa: E402
-    from model_store import ModelStore  # noqa: E402
+    from core.model_store import ModelStore  # noqa: E402
 
 
 SAMPLE_DOC = os.path.join(ROOT, "sample", "样本文档_良好.txt")
@@ -43,12 +43,12 @@ DEMO_LLM_JSON = (
 class TestDesktopApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = desktop_app.create_app([])
+        cls.app = ui_app.create_app([])
 
     def setUp(self):
         self.upload_dir = tempfile.mkdtemp(prefix="doc_eval_test_")
         self.config_path = os.path.join(self.upload_dir, "config.json")
-        self.window = desktop_app.MainWindow(
+        self.window = ui_app.MainWindow(
             upload_dir=self.upload_dir, config_path=self.config_path
         )
         self.window.show()
@@ -103,7 +103,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(bar.min_btn.toolTip(), "最小化")
         self.assertEqual(bar.close_btn.toolTip(), "关闭")
         self.assertFalse(hasattr(bar, "max_btn"))
-        self.assertEqual(len(bar.findChildren(desktop_app.WindowButton)), 2)
+        self.assertEqual(len(bar.findChildren(ui_app.WindowButton)), 2)
 
     def test_default_is_text_mode(self):
         self.assertEqual(self.window._mode, 0)
@@ -190,7 +190,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(row.model, "my-chat")
         self.assertEqual(row.api_base, "https://my.api/v1")
         self.assertEqual(row._api_key, TEST_KEY)
-        self.assertIn(desktop_app.MASKED_KEY, row.findChild(QLabel, "apiMeta").text())
+        self.assertIn(ui_app.MASKED_KEY, row.findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
         self.assertEqual(page.model_combo.count(), 1)
         self.assertEqual(page.model_combo.currentText(), "my-chat")
@@ -251,7 +251,7 @@ class TestDesktopApp(unittest.TestCase):
         self.window.deleteLater()
         self.app.processEvents()
 
-        self.window = desktop_app.MainWindow(
+        self.window = ui_app.MainWindow(
             upload_dir=self.upload_dir, config_path=self.config_path
         )
         self.window.show()
@@ -262,7 +262,7 @@ class TestDesktopApp(unittest.TestCase):
         self.assertEqual(page.api_rows[0].model, "persist-chat")
         self.assertEqual(page.api_rows[0]._api_key, TEST_KEY)
         self.assertEqual(page.model_combo.currentText(), "persist-chat")
-        self.assertIn(desktop_app.MASKED_KEY, page.api_rows[0].findChild(QLabel, "apiMeta").text())
+        self.assertIn(ui_app.MASKED_KEY, page.api_rows[0].findChild(QLabel, "apiMeta").text())
         self.assertNotIn(TEST_KEY, self._all_label_texts(page))
 
     def test_gear_toggles_and_keeps_input(self):
@@ -334,7 +334,7 @@ class TestDesktopApp(unittest.TestCase):
             captured["cfg"] = llm_config
             return result_from_llm_response(doc, DEMO_LLM_JSON)
 
-        with mock.patch.object(desktop_app, "evaluate", side_effect=fake_evaluate):
+        with mock.patch.object(ui_app, "evaluate", side_effect=fake_evaluate):
             self.window.evaluate_btn.click()
             self.assertTrue(self._wait_until(lambda: self.window._view == "result"))
 
@@ -378,7 +378,7 @@ class TestDesktopApp(unittest.TestCase):
             captured["cfg"] = llm_config
             return result_from_llm_response(doc, DEMO_LLM_JSON)
 
-        with mock.patch.object(desktop_app, "evaluate", side_effect=fake_evaluate):
+        with mock.patch.object(ui_app, "evaluate", side_effect=fake_evaluate):
             self.window.evaluate_btn.click()
             self.assertTrue(self._wait_until(lambda: self.window._view == "result"))
 
@@ -390,7 +390,7 @@ class TestDesktopApp(unittest.TestCase):
     def test_evaluate_failure_restores_button(self):
         self._add_api()
         self.window.text_page.editor.setPlainText("用于触发异常测试的文档内容。")
-        with mock.patch.object(desktop_app, "evaluate", side_effect=RuntimeError("boom")):
+        with mock.patch.object(ui_app, "evaluate", side_effect=RuntimeError("boom")):
             self.window.evaluate_btn.click()
             self.assertTrue(self._wait_until(lambda: "评估失败" in self.window.status_label.text()))
         self.assertIn("boom", self.window.status_label.text())

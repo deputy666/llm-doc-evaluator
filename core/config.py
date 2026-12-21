@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-config.py
-系统全局配置：评估维度、权重、评分等级、上传限制、大模型接口配置。
+core/config.py
+系统全局配置：评估维度、权重、评分等级、上传限制、大模型接口默认参数。
 
 说明：
     - DIMENSIONS 定义了 6 个评估维度，每个维度 0~10 分，权重之和为 1.0。
@@ -105,12 +105,13 @@ GRADE_BANDS = [
 ALLOWED_EXTENSIONS = {"txt", "docx", "pdf"}
 MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 单次上传最大 10MB
 MAX_TEXT_LENGTH = 200000  # 直接输入文本最大字符数
-UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 
 # ---------------------------------------------------------------------------
 # 大模型接口配置
 # 不内置任何模型或服务商默认值：模型名称、API 地址与 API Key 全部由用户在
-# 桌面软件设置页自行添加，并保存在本机（见 model_store.py）。
+# 桌面软件设置页自行添加，并保存在本机（见 core/model_store.py）。
 # LLM_CONFIG 仅保留请求参数默认值，供 evaluator 在配置缺失时兜底。
 # ---------------------------------------------------------------------------
 LLM_CONFIG = {

@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-desktop_app.py
-大模型生成文档评估系统 —— PySide6 桌面软件（PRD F-008）。
+ui/app.py
+大模型生成文档评估系统 —— PySide6 桌面界面层（PRD F-008）。
 
-功能：
+职责：
+    - 仅负责界面展示与交互（主窗口、页面、控件、样式、预览图导出）；
+    - 业务功能统一放在 core/（大模型调用与评估、文档解析、上传落盘、本地加密存储、配置）；
     - 文本输入 / 上传文件（上传文件会复制保存到 uploads/ 目录）；
-    - 接入 core 解析与评估引擎，不内置默认模型，模型 / API 地址 / Key 均由用户自行添加；
-    - 配置仅保存在本机，API Key 经 Windows DPAPI 加密后写入本地配置文件，界面只显示掩码；
+    - 模型 / API 地址 / Key 均由用户自行添加，配置仅保存在本机；
     - 评估结果在软件内以评分环、维度卡片与改进建议展示。
 
 运行：
-    python desktop_app.py
+    python -m ui.app
     python launcher.py
 导出预览图：
-    python desktop_app.py --preview [输出目录]
+    python -m ui.app --preview [输出目录]
 """
 
 from __future__ import annotations
@@ -60,9 +61,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import config
+from core import config
 from core import evaluate, parse_text_input, parse_upload, result_from_llm_response
-from model_store import ModelConfigError, ModelStore
+from core.model_store import ModelConfigError, ModelStore
+from core.uploads import format_size, save_upload_file
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PRIMARY = "#2563EB"
 PRIMARY_DARK = "#1D4ED8"
@@ -186,42 +190,6 @@ def repolish(widget: QWidget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
-
-
-def format_size(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    if size < 1024 * 1024:
-        return f"{size / 1024:.1f} KB"
-    return f"{size / (1024 * 1024):.1f} MB"
-
-
-def save_upload_file(src_path: str, dest_dir: str | None = None) -> str:
-    """把用户选择的文件复制到 uploads 目录，返回保存后的路径。
-
-    - 仅允许 txt / docx / pdf，超出 config.MAX_CONTENT_LENGTH 拒绝；
-    - 同名文件自动追加序号，避免覆盖历史文件；
-    - 上传目录由 dest_dir 指定（默认 config.UPLOAD_FOLDER）。
-    """
-    if not src_path or not os.path.isfile(src_path):
-        raise ValueError("所选文件不存在或无法读取。")
-    filename = os.path.basename(src_path)
-    ext = os.path.splitext(filename)[1].lower().lstrip(".")
-    if ext not in config.ALLOWED_EXTENSIONS:
-        raise ValueError("仅支持 .txt / .docx / .pdf 格式文件。")
-    if os.path.getsize(src_path) > config.MAX_CONTENT_LENGTH:
-        raise ValueError(f"文件超过 {format_size(config.MAX_CONTENT_LENGTH)} 限制。")
-
-    target_dir = dest_dir or config.UPLOAD_FOLDER
-    os.makedirs(target_dir, exist_ok=True)
-    stem = os.path.splitext(filename)[0]
-    dest = os.path.join(target_dir, filename)
-    index = 1
-    while os.path.exists(dest):
-        dest = os.path.join(target_dir, f"{stem}_{index}{os.path.splitext(filename)[1]}")
-        index += 1
-    shutil.copy2(src_path, dest)
-    return dest
 
 
 # ---------------------------------------------------------------------------
@@ -2101,7 +2069,7 @@ def export_previews(out_dir: str) -> list[str]:
         snap(window, "01_text_mode.png")
 
         window.set_mode(1)
-        sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample", "样本文档_良好.txt")
+        sample = os.path.join(PROJECT_ROOT, "sample", "样本文档_良好.txt")
         if os.path.isfile(sample):
             window.upload_page.set_file(sample)
         snap(window, "02_upload_mode.png")
@@ -2138,7 +2106,7 @@ def main() -> int:
     if "--preview" in args:
         idx = args.index("--preview")
         out_dir = args[idx + 1] if idx + 1 < len(args) and not args[idx + 1].startswith("-") else os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "docs", "ui_preview"
+            PROJECT_ROOT, "docs", "ui_preview"
         )
         for path in export_previews(out_dir):
             print(path)

@@ -11,7 +11,7 @@ import sys
 
 
 def main() -> int:
-    from desktop_app import main as run_app
+    from ui.app import main as run_app
 
     return run_app()
 

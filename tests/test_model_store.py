@@ -12,7 +12,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from model_store import (  # noqa: E402
+from core.model_store import (  # noqa: E402
     ModelConfigError,
     ModelStore,
     default_config_path,

@@ -14,7 +14,7 @@
 3. 要求给出每个维度的评语，直接用于生成评估报告；
 4. 使用 `response_format: {"type": "json_object"}` 约束输出格式。
 
-提示词由 `core/evaluator.py` 中的 `build_llm_prompt(doc)` 函数动态生成，维度描述从 `config.py` 读取，保证提示词与评分体系始终一致。
+提示词由 `core/evaluator.py` 中的 `build_llm_prompt(doc)` 函数动态生成，维度描述从 `core/config.py` 读取，保证提示词与评分体系始终一致。
 
 ---
 

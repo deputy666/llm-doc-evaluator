@@ -34,16 +34,16 @@ cd llm_doc_evaluator
 pip install -r requirements.txt -r requirements-ui.txt
 ```
 
-2. 双击 `文档评估系统.exe`（与 `launcher.py`、`desktop_app.py`、`core/` 等保持在同一目录）。
+2. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
 3. 首次使用：点击左下角齿轮 → 在「添加模型 API」中自行填写**模型名称、API 地址、API Key**（三项均无预置；仅 API Key 输入框有 `YOUR_API_KEY` 提示）→ 点击「接入 API」→「返回评估」。
 4. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
 
 也可直接运行：
 
 ```bash
-python desktop_app.py
+python -m ui.app                      # 启动桌面界面（等价于 python launcher.py）
 python launcher.py
-python desktop_app.py --preview   # 导出预览图到 docs/ui_preview/
+python -m ui.app --preview            # 导出预览图到 docs/ui_preview/
 ```
 
 > `文档评估系统.exe` 查找 Python 的顺序：环境变量 `DOC_EVAL_PYTHON` → `.venv\Scripts\python.exe` → `python\python.exe` → PATH 中的 `python.exe` / `py.exe`。
@@ -90,31 +90,35 @@ gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
 
 ```
 llm_doc_evaluator/
-├── desktop_app.py            # PySide6 桌面软件（界面 + 评估流程 + 设置页 + 结果页）
-├── model_store.py            # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
-├── launcher.py               # 桌面入口：直接启动 desktop_app
-├── launcher.c                # 轻量 exe 启动器源码（调用同目录 launcher.py）
-├── 文档评估系统.exe           # 编译产物（约 18KB）
-├── config.py                 # 评估维度、权重、上传限制、模型预设
-├── requirements.txt          # 核心依赖（python-docx、pypdf）
-├── requirements-ui.txt       # 桌面界面依赖（PySide6-Essentials）
-├── uploads/                  # 上传文件保存目录（内容不入库，仅保留 .gitkeep）
-├── core/
-│   ├── models.py             # 数据结构（dataclass）
-│   ├── document_parser.py    # TXT/DOCX/PDF 解析与编码兼容
-│   ├── evaluator.py          # 仅大模型评分：提示词、API 调用、JSON 解析、加权组装
-│   └── report.py             # 独立 HTML 报告与雷达图渲染（保留能力）
+├── ui/                                 # 【界面层】全部 UI 代码
+│   ├── __init__.py
+│   └── app.py                          # PySide6 主窗口、页面、控件、样式、预览导出
+├── core/                               # 【功能层】大模型调用与其他功能
+│   ├── __init__.py
+│   ├── evaluator.py                    # 大模型调用与评分：提示词、HTTP 请求、JSON 解析、加权组装
+│   ├── document_parser.py              # TXT/DOCX/PDF 解析与编码兼容
+│   ├── uploads.py                      # 上传文件校验、复制保存到 uploads/
+│   ├── model_store.py                  # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
+│   ├── config.py                       # 评估维度、权重、上传限制、模型接口默认参数
+│   ├── models.py                       # 数据结构（dataclass）
+│   └── report.py                       # 独立 HTML 报告与雷达图渲染（保留能力）
+├── launcher.py                         # 启动入口：直接运行 ui.app
+├── launcher.c                          # 轻量 exe 启动器源码（调用同目录 launcher.py）
+├── 文档评估系统.exe                     # 编译产物（约 18KB）
+├── requirements.txt                    # 核心依赖（python-docx、pypdf）
+├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
+├── uploads/                            # 上传文件保存目录（内容不入库，仅保留 .gitkeep）
 ├── prompts/
-│   └── evaluation_prompt.md  # 大模型提示词留档（课程设计提交物）
+│   └── evaluation_prompt.md            # 大模型提示词留档（课程设计提交物）
 ├── tests/
-│   ├── test_core.py          # 核心单元测试（14 项）
-│   ├── test_desktop_app.py   # 桌面软件测试（12 项）
-│   ├── test_model_store.py   # 本地加密存储测试（5 项）
-│   └── test_launcher.py      # 启动器检查（4 项）
-├── sample/                   # 示例文档
+│   ├── test_core.py                    # 核心功能测试（14 项）
+│   ├── test_ui_app.py                  # 界面层测试（12 项）
+│   ├── test_model_store.py             # 本地加密存储测试（5 项）
+│   └── test_launcher.py                # 启动器检查（4 项）
+├── sample/                             # 示例文档
 └── docs/
-    ├── 实验报告.docx          # 实验报告（提交物）
-    └── ui_preview/           # 预览图（文本 / 上传 / 设置 / 结果）
+    ├── 实验报告.docx                    # 实验报告（提交物）
+    └── ui_preview/                     # 预览图（文本 / 上传 / 设置 / 结果）
 ```
 
 ---
@@ -125,7 +129,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 35 项测试：`test_core` 14 项、`test_desktop_app` 12 项、`test_model_store` 5 项、`test_launcher` 4 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 35 项测试：`test_core` 14 项、`test_ui_app` 12 项、`test_model_store` 5 项、`test_launcher` 4 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 
@@ -141,7 +145,7 @@ python -m unittest discover -s tests -v
 
 | 提交物要求 | 对应文件 |
 |---|---|
-| 软件安装、运行等使用和功能录屏（带语音讲解） | 运行 `文档评估系统.exe` 或 `python desktop_app.py` 演示 |
+| 软件安装、运行等使用和功能录屏（带语音讲解） | 运行 `文档评估系统.exe` 或 `python -m ui.app` 演示 |
 | 带有注解的代码（不含中间代码和二进制代码） | 全部 `.py` 与 `launcher.c` 源码，关键处含中文注释 |
 | 若用大模型辅助，提交所有提示词和重要交互过程 | `prompts/evaluation_prompt.md` |
 | 实验报告 | `docs/实验报告.docx` |

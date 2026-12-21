@@ -27,11 +27,11 @@ class TestLauncher(unittest.TestCase):
         self.assertIn("launcher.py", code)
         self.assertIn("CreateProcessW", code)
 
-    def test_launcher_entry_starts_desktop_app_not_web(self):
+    def test_launcher_entry_starts_ui_app_not_web(self):
         entry = os.path.join(ROOT, "launcher.py")
         with open(entry, "r", encoding="utf-8") as f:
             code = f.read()
-        self.assertIn("desktop_app", code)
+        self.assertIn("ui.app", code)
         self.assertNotIn("webbrowser", code)
         self.assertNotIn("app.run", code)
 

@@ -14,7 +14,7 @@ import urllib.request
 from typing import Any, Dict, Tuple
 
 from .models import DocumentInfo, DimensionScore, EvaluationResult
-import config
+from . import config
 
 
 class LLMEvaluationError(Exception):
