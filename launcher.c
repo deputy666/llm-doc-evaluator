@@ -2,14 +2,14 @@
  * launcher.c
  * 轻量原生启动器：不内嵌源码与依赖，只调用同目录下的 launcher.py。
  *
- * 编译（MinGW-w64）：
- *   gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
+ * 编译（MinGW-w64，GUI 子系统，双击不弹出控制台窗口）：
+ *   gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
  *
- * 查找 Python 的顺序：
+ * 查找 Python 的顺序（优先 pythonw.exe，且子进程使用 CREATE_NO_WINDOW）：
  *   1. 环境变量 DOC_EVAL_PYTHON 指定的解释器
- *   2. <exe 目录>\.venv\Scripts\python.exe
- *   3. <exe 目录>\python\python.exe
- *   4. PATH 中的 python.exe / py.exe
+ *   2. <exe 目录>\.venv\Scripts\pythonw.exe / python.exe
+ *   3. <exe 目录>\python\pythonw.exe / python.exe
+ *   4. PATH 中的 pythonw.exe / python.exe / pyw.exe / py.exe
  */
 
 #ifndef UNICODE
@@ -25,7 +25,6 @@
 #define PATH_CAP 32768
 
 static void show_error(const wchar_t *msg) {
-    fwprintf(stderr, L"[错误] %ls\n", msg);
     MessageBoxW(NULL, msg, L"大模型生成文档评估系统", MB_OK | MB_ICONERROR);
 }
 
@@ -52,7 +51,9 @@ static int find_python(wchar_t *out, DWORD cap) {
     }
 
     const wchar_t *rel[] = {
+        L"\\.venv\\Scripts\\pythonw.exe",
         L"\\.venv\\Scripts\\python.exe",
+        L"\\python\\pythonw.exe",
         L"\\python\\python.exe",
     };
     wchar_t dir[PATH_CAP];
@@ -66,14 +67,19 @@ static int find_python(wchar_t *out, DWORD cap) {
         }
     }
 
-    DWORD n = SearchPathW(NULL, L"python.exe", NULL, cap, out, NULL);
-    if (n > 0 && n < cap) return 1;
-    n = SearchPathW(NULL, L"py.exe", NULL, cap, out, NULL);
-    if (n > 0 && n < cap) return 1;
+    const wchar_t *from_path[] = {L"pythonw.exe", L"python.exe", L"pyw.exe", L"py.exe"};
+    for (int i = 0; i < (int)(sizeof(from_path) / sizeof(from_path[0])); i++) {
+        DWORD n = SearchPathW(NULL, from_path[i], NULL, cap, out, NULL);
+        if (n > 0 && n < cap) return 1;
+    }
     return 0;
 }
 
-int wmain(void) {
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
+    (void)hInstance;
+    (void)hPrevInstance;
+    (void)lpCmdLine;
+    (void)nCmdShow;
     wchar_t dir[PATH_CAP];
     if (!exe_dir(dir, PATH_CAP)) {
         show_error(L"无法确定程序所在目录。");
@@ -100,7 +106,7 @@ int wmain(void) {
 
     wchar_t cmd[PATH_CAP * 2];
     const wchar_t *base = wcsrchr(python, L'\\');
-    int is_py_launcher = base && _wcsicmp(base + 1, L"py.exe") == 0;
+    int is_py_launcher = base && (_wcsicmp(base + 1, L"py.exe") == 0 || _wcsicmp(base + 1, L"pyw.exe") == 0);
     int len = is_py_launcher
         ? _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" -3 \"%ls\"", python, script)
         : _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" \"%ls\"", python, script);
@@ -115,7 +121,7 @@ int wmain(void) {
     ZeroMemory(&pi, sizeof(pi));
     si.cb = sizeof(si);
 
-    if (!CreateProcessW(python, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
+    if (!CreateProcessW(python, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
         wchar_t msg[512];
         _snwprintf(msg, 512, L"启动失败（错误码 %lu），请确认 Python 环境可用。", GetLastError());
         show_error(msg);

@@ -10,10 +10,27 @@ launcher.py
 import sys
 
 
-def main() -> int:
-    from ui.app import main as run_app
+def _show_startup_error(message: str) -> None:
+    """无控制台模式下启动失败时弹窗提示，避免静默退出。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
 
-    return run_app()
+            ctypes.windll.user32.MessageBoxW(None, message, "文档评估系统", 0x10)
+            return
+        except Exception:
+            pass
+    sys.stderr.write(message + "\n")
+
+
+def main() -> int:
+    try:
+        from ui.app import main as run_app
+
+        return run_app()
+    except Exception as exc:  # 启动阶段依赖缺失/导入失败等
+        _show_startup_error(f"程序启动失败：{exc}")
+        return 1
 
 
 if __name__ == "__main__":

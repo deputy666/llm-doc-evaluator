@@ -46,13 +46,13 @@ python launcher.py
 python -m ui.app --preview            # 导出预览图到 docs/ui_preview/
 ```
 
-> `文档评估系统.exe` 查找 Python 的顺序：环境变量 `DOC_EVAL_PYTHON` → `.venv\Scripts\python.exe` → `python\python.exe` → PATH 中的 `python.exe` / `py.exe`。
-
 如需重新编译启动器（MinGW-w64）：
 
 ```bash
-gcc -Os -s -municode -mconsole -o 文档评估系统.exe launcher.c -luser32
+gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 ```
+
+启动器为 GUI 子系统（无黑框控制台），优先以 `pythonw.exe` 与 `CREATE_NO_WINDOW` 启动界面；启动失败才弹窗提示。查找 Python 的顺序：`DOC_EVAL_PYTHON` → `.venv\Scripts\pythonw.exe` / `python.exe` → `python\pythonw.exe` / `python.exe` → PATH 中的 `pythonw.exe` / `python.exe` / `pyw.exe` / `py.exe`。
 
 ### 模型与 API 配置（无内置默认）
 
@@ -114,7 +114,7 @@ llm_doc_evaluator/
 │   ├── test_core.py                    # 核心功能测试（14 项）
 │   ├── test_ui_app.py                  # 界面层测试（12 项）
 │   ├── test_model_store.py             # 本地加密存储测试（5 项）
-│   └── test_launcher.py                # 启动器检查（4 项）
+│   └── test_launcher.py                # 启动器检查（6 项）
 ├── sample/                             # 示例文档
 └── docs/
     ├── 实验报告.docx                    # 实验报告（提交物）
@@ -129,7 +129,7 @@ llm_doc_evaluator/
 python -m unittest discover -s tests -v
 ```
 
-当前包含 35 项测试：`test_core` 14 项、`test_ui_app` 12 项、`test_model_store` 5 项、`test_launcher` 4 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
+当前包含 37 项测试：`test_core` 14 项、`test_ui_app` 12 项、`test_model_store` 5 项、`test_launcher` 6 项。覆盖文档解析、仅大模型的评分解析/加权总分/请求格式/失败抛错、权重校验、上传保存与删除、无预置模型与自建 API、API Key 本地加密与明文不落盘、重启恢复、评估线程与失败恢复、结果页展示、无边框标题栏及启动器入口。未安装 PySide6 时桌面软件测试自动跳过。
 
 ---
 
