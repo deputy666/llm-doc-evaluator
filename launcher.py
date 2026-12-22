@@ -13,9 +13,9 @@ launcher.py
     3. 不依赖 venv 的 Scripts\\python.exe / pythonw.exe 转发器：统一用
        「基准 Python + __PYVENV_LAUNCHER__」激活虚拟环境，避免部分电脑上
        转发器静默失败导致双击没有反应；
-    4. 本机没有匹配版本时，使用本机 Python 3.10+（64 位）在临时目录中创建并安装
-       固定版本依赖（requirements*.txt 全部为 == 固定版本），校验通过后再原子切换到 .venv_auto，
-       不在正在使用的旧环境里直接写文件，避免文件占用/半成品环境问题；
+    4. 本机没有匹配版本时，使用本机 Python 3.10+（64 位）在固定目录 .venv_auto 中创建并
+       安装固定版本依赖（requirements*.txt 全部为 == 固定版本），校验通过后使用；
+       不生成备份或其他额外环境副本；
     5. 本机没有可用 Python 时给出明确中文提示并写入日志；
     6. 锁、日志与错误文件按软件副本（项目路径哈希）分别存放，多个副本互不影响；
        同一副本重复启动时由单实例锁提示等待。
@@ -703,84 +703,26 @@ def _install_requirements(venv_dir, base_exe):
     raise RuntimeError("依赖安装失败（需要联网）：" + last_detail)
 
 
-def _remove_tree(path):
-    try:
-        if Path(path).exists():
-            shutil.rmtree(path, ignore_errors=True)
-    except Exception:
-        pass
+def _prepare_auto_venv(base):
+    """在固定目录 .venv_auto 创建并安装固定版本依赖，校验通过后使用。
 
-
-def _build_staged_venv(base):
-    """在临时目录创建全新环境并安装固定版本依赖，校验通过后再切换到 .venv_auto。
-
-    - 不在正在使用的旧环境目录内直接 pip 安装，避免 WinError 32 文件占用；
-    - 安装/校验失败不会破坏旧的 .venv_auto；
-    - 切换到目标目录时先改名旧目录为备份，失败可还原；切换后再校验固定版本。
+    只保留 .venv_auto 这一个本地运行环境目录：直接清空重建，不生成备份、
+    临时副本或其他额外版本目录。
     """
-    pid = os.getpid()
-    staging = AUTO_VENV_DIR.with_name("%s.building-%d" % (AUTO_VENV_DIR.name, pid))
-    backup = AUTO_VENV_DIR.with_name("%s.old-%d" % (AUTO_VENV_DIR.name, pid))
-    # 清理之前异常退出留下的临时构建/备份目录
-    try:
-        for stale in AUTO_VENV_DIR.parent.glob(AUTO_VENV_DIR.name + ".building-*"):
-            if stale != staging:
-                _remove_tree(stale)
-        for stale in AUTO_VENV_DIR.parent.glob(AUTO_VENV_DIR.name + ".old-*"):
-            if stale != backup:
-                _remove_tree(stale)
-    except Exception:
-        pass
-    _remove_tree(staging)
-    _remove_tree(backup)
-    try:
-        proc = _run_capture(
-            [base["exe"], "-m", "venv", str(staging)],
-            timeout=300,
-            env=_clean_env(),
+    proc = _run_capture(
+        [base["exe"], "-m", "venv", "--clear", str(AUTO_VENV_DIR)],
+        timeout=300,
+        env=_clean_env(),
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "创建虚拟环境失败（请关闭占用 .venv_auto 的程序后重试）：" + _tail(proc)
         )
-        if proc.returncode != 0:
-            raise RuntimeError("创建虚拟环境失败：" + _tail(proc))
-        _install_requirements(staging, base["exe"])
-        if not _verify_environment(base["exe"], staging):
-            raise RuntimeError("依赖校验未通过：固定版本组件未能全部安装或导入")
-
-        moved_old = False
-        if AUTO_VENV_DIR.exists():
-            try:
-                os.replace(str(AUTO_VENV_DIR), str(backup))
-                moved_old = True
-            except OSError as exc:
-                raise RuntimeError(
-                    "旧运行环境 .venv_auto 正被占用，无法替换：%s。"
-                    "请关闭其他正在运行的文档评估系统或重启电脑后重试。" % exc
-                )
-        try:
-            os.replace(str(staging), str(AUTO_VENV_DIR))
-        except OSError as exc:
-            if moved_old and backup.exists():
-                try:
-                    os.replace(str(backup), str(AUTO_VENV_DIR))
-                except OSError:
-                    pass
-            raise RuntimeError("切换到新运行环境失败：%s。请关闭占用该目录的程序后重试。" % exc)
-        try:
-            _write_venv_cfg(AUTO_VENV_DIR, base["exe"], base["version_str"])
-        except OSError:
-            pass
-        if not _verify_environment(base["exe"], AUTO_VENV_DIR):
-            _remove_tree(AUTO_VENV_DIR)
-            if moved_old and backup.exists():
-                try:
-                    os.replace(str(backup), str(AUTO_VENV_DIR))
-                except OSError:
-                    pass
-            raise RuntimeError("新运行环境切换后校验失败")
-        _remove_tree(backup)
-        _log("已在临时目录准备并切换到 .venv_auto（基准 Python %s）" % base["exe"])
-        return base["exe"], AUTO_VENV_DIR
-    finally:
-        _remove_tree(staging)
+    _install_requirements(AUTO_VENV_DIR, base["exe"])
+    if not _verify_environment(base["exe"], AUTO_VENV_DIR):
+        raise RuntimeError("依赖校验未通过：固定版本组件未能全部安装或导入")
+    _log("已准备固定运行环境 .venv_auto（基准 Python %s）" % base["exe"])
+    return base["exe"], AUTO_VENV_DIR
 
 
 def _ensure_environment():
@@ -812,7 +754,7 @@ def _ensure_environment():
             return base["exe"], venv_dir
         errors.append("%s 依赖缺失或版本与固定要求不一致" % venv_dir.name)
 
-    # 2. 没有可直接复用的完整环境时，用本机任意兼容 Python 在临时目录新建并校验后切换
+    # 2. 没有可直接复用的完整环境时，在固定目录 .venv_auto 重建并安装固定版本依赖
     base = _find_python(None)
     if base is None:
         detail = "；".join(errors[-2:]) if errors else "未检测到 Python 3"
@@ -827,7 +769,7 @@ def _ensure_environment():
         error=False,
     )
     try:
-        return _build_staged_venv(base)
+        return _prepare_auto_venv(base)
     except Exception as exc:
         raise RuntimeError("自动准备运行环境失败：" + str(exc))
 
