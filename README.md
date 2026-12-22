@@ -29,6 +29,7 @@
    - 若只有其他 Python 3.10+（64 位）：自动用本机 Python 创建 `.venv_auto` 并按 `requirements*.txt` 安装依赖（首次需联网，可能等待几分钟）；
    - 若电脑完全没有可用 Python：会弹窗提示安装 64 位 Python 3.10+（推荐 3.13）后重试。
    - 若仍启动失败：会弹窗显示具体错误（不再静默无反应），诊断日志位于 `%LOCALAPPDATA%\DocEvaluator\launcher.log`。
+   - 首次安装依赖时若遇到文件被占用（杀毒扫描、残留进程等）或网络短暂波动，会自动等待后重试；同一时间只允许一个实例启动/准备环境，安装期间重复双击会提示「已在运行或正在准备运行环境，请勿重复打开」，避免多进程同时写入 `.venv_auto` 造成文件占用。
 2. 也可手动安装依赖（开发者 / 已装 Python 环境）：
 
 ```bash
@@ -62,7 +63,7 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 4. PATH 中的 `python.exe` / `pythonw.exe` / `py.exe` / `pyw.exe`（跳过应用商店占位程序）；
 5. 本机常见安装目录（`%LOCALAPPDATA%\Programs\Python\Python3*`、`Program Files\Python3*` 等）。
 
-`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python（要求 64 位 Python 3.10+），按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；若版本不匹配则用本机 Python 新建 `.venv_auto` 并安装依赖；启动失败（包括依赖缺失、环境准备失败、界面导入异常）会弹窗显示原因并记录到 `%LOCALAPPDATA%\DocEvaluator\launcher.log`，不会出现「双击没有反应」的静默失败。
+`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python（要求 64 位 Python 3.10+），按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；若版本不匹配则用本机 Python 新建 `.venv_auto` 并安装依赖（`pip --no-input --retries 5 --timeout 60`，遇到文件占用/网络错误最多等待重试 4 次）；启动失败（包括依赖缺失、环境准备失败、界面导入异常）会弹窗显示原因并记录到 `%LOCALAPPDATA%\DocEvaluator\launcher.log`，不会出现「双击没有反应」的静默失败。单实例锁文件为 `%LOCALAPPDATA%\DocEvaluator\launcher.lock`，重复启动时弹窗提示等待，避免多个进程同时清理/写入 `.venv_auto`。
 
 ### 模型与 API 配置（主流模型预设，自动匹配地址）
 

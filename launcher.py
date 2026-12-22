@@ -17,6 +17,7 @@ launcher.py
     5. 本机没有可用 Python 时给出明确中文提示并写入日志。
 """
 
+import locale
 import os
 import re
 import shutil
@@ -41,8 +42,12 @@ CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 ERROR_FILE_NAME = "launcher_error.txt"
 ERROR_SHOWN_FILE_NAME = "launcher_error_shown.txt"
 LOG_FILE_NAME = "launcher.log"
+LOCK_FILE_NAME = "launcher.lock"
+INSTALL_ATTEMPTS = 4
+INSTALL_RETRY_DELAY = 2.0
 
 _python_probe_cache = {}
+_instance_lock_handle = None
 
 
 def _is_windows():
@@ -165,11 +170,68 @@ def _run_capture(args, timeout=None, env=None):
 
 
 def _decode(data):
+    """解码子进程输出：pip 的中文错误可能是 UTF-8，也可能是系统 ANSI（GBK）。"""
     if not data:
         return ""
     if isinstance(data, str):
         return data
+    encodings = ["utf-8"]
+    try:
+        preferred = locale.getpreferredencoding(False)
+        if preferred:
+            encodings.append(preferred)
+    except Exception:
+        pass
+    if _is_windows():
+        encodings.extend(["mbcs", "gbk"])
+    for encoding in dict.fromkeys(encodings):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
     return data.decode("utf-8", errors="replace")
+
+
+def _acquire_instance_lock():
+    """单实例锁：防止重复双击导致多个进程同时清理/写入 .venv_auto（会报文件占用）。
+
+    锁随进程退出自动释放；仅在启动入口（非 RELAUNCH 子进程）获取。
+    """
+    global _instance_lock_handle
+    if _instance_lock_handle is not None:
+        return True
+    handle = None
+    try:
+        folder = _state_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / LOCK_FILE_NAME
+        handle = open(path, "a+b")
+        try:
+            handle.seek(0)
+            if handle.read(1) == b"":
+                handle.seek(0)
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+        except OSError:
+            pass
+        if _is_windows():
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _instance_lock_handle = handle
+        return True
+    except Exception:
+        try:
+            if handle is not None:
+                handle.close()
+        except Exception:
+            pass
+        return False
 
 
 def _tail(proc):
@@ -489,22 +551,67 @@ def _venv_has_deps(venv_dir, base_exe):
     return _interpreter_has_deps(base_exe, venv_dir)
 
 
+def _is_lock_error(text):
+    """文件被占用/权限不足类错误（常见于杀毒软件扫描、残留进程）。"""
+    lowered = (text or "").lower()
+    markers = (
+        "winerror 32",
+        "winerror 5",
+        "winerror 13",
+        "winerror 33",
+        "另一个程序",
+        "进程无法访问",
+        "being used by another process",
+        "permissionerror",
+        "permission denied",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _is_retryable_install_error(text):
+    """依赖安装的临时性错误：文件被占用或网络抖动。"""
+    if _is_lock_error(text):
+        return True
+    lowered = (text or "").lower()
+    markers = ("connection", "timed out", "timeout", "ssl", "proxy", "temporarily")
+    return any(marker in lowered for marker in markers)
+
+
 def _install_requirements(venv_dir, base_exe):
-    """用基准 Python + 虚拟环境激活标记安装依赖（绕过可能失效的 venv 转发器）。"""
+    """用基准 Python + 虚拟环境激活标记安装依赖（绕过可能失效的 venv 转发器）。
+
+    首次在其他电脑安装依赖时，若遇到文件被占用（如重复启动/杀毒软件扫描）
+    或网络短暂波动，自动等待后重试，避免一次失败就放弃。
+    """
     args = [
         str(base_exe),
         "-m",
         "pip",
         "install",
         "--disable-pip-version-check",
+        "--no-input",
+        "--retries",
+        "5",
+        "--timeout",
+        "60",
         "-r",
         str(PROJECT_ROOT / "requirements.txt"),
         "-r",
         str(PROJECT_ROOT / "requirements-ui.txt"),
     ]
-    proc = _run_capture(args, timeout=1800, env=_venv_launch_env(venv_dir))
-    if proc.returncode != 0:
-        raise RuntimeError("依赖安装失败（需要联网）：" + _tail(proc))
+    last_detail = ""
+    for attempt in range(1, INSTALL_ATTEMPTS + 1):
+        proc = _run_capture(args, timeout=1800, env=_venv_launch_env(venv_dir))
+        if proc.returncode == 0:
+            return
+        last_detail = _tail(proc)
+        _log("依赖安装第 %d/%d 次失败：%s" % (attempt, INSTALL_ATTEMPTS, last_detail))
+        if attempt >= INSTALL_ATTEMPTS or not _is_retryable_install_error(last_detail):
+            break
+        time.sleep(INSTALL_RETRY_DELAY * attempt)
+    if _is_lock_error(last_detail):
+        last_detail += "\n提示：文件可能被杀毒软件或残留进程占用，请稍等片刻或重启电脑后重试。"
+    raise RuntimeError("依赖安装失败（需要联网）：" + last_detail)
 
 
 def _ensure_environment():
@@ -536,7 +643,8 @@ def _ensure_environment():
             return base["exe"], venv_dir
         # 版本匹配但依赖缺失/不完整：自动补装
         _show_message(
-            "检测到本机 Python %s，正在自动完善软件运行依赖（首次可能需要几分钟，请保持联网）…"
+            "检测到本机 Python %s，正在自动完善软件运行依赖"
+            "（首次可能需要几分钟，请保持联网并耐心等待，期间请勿重复打开软件）…"
             % base["version_str"],
             error=False,
         )
@@ -559,7 +667,8 @@ def _ensure_environment():
         )
     _show_message(
         "检测到本机 Python %s，正在自动创建运行环境并安装依赖"
-        "（首次可能需要几分钟，请保持联网）…" % base["version_str"],
+        "（首次可能需要几分钟，请保持联网并耐心等待，期间请勿重复打开软件）…"
+        % base["version_str"],
         error=False,
     )
     try:
@@ -612,6 +721,15 @@ def main() -> int:
     try:
         if os.environ.get(RELAUNCH_FLAG) == "1":
             return _run_ui()
+        if not _acquire_instance_lock():
+            _log("检测到已有实例或环境准备进程，本次启动跳过")
+            _show_message(
+                "文档评估系统已在运行，或正在首次准备运行环境（安装依赖可能需要数分钟）。\n"
+                "请耐心等待已打开的窗口；如果暂时没有窗口，请等待安装完成后再查看，"
+                "期间不要重复双击启动。",
+                error=False,
+            )
+            return 0
         if _current_has_deps():
             return _run_ui()
         base_exe, venv_dir = _ensure_environment()
