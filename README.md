@@ -16,7 +16,7 @@
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
 | 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议；附长文覆盖/截断提示与提示词缓存命中统计 |
 | API 隐私保护 | 配置仅保存在本机 `%APPDATA%\DocEvaluator\config.json`；API Key 经 Windows DPAPI 加密存储，界面只显示掩码、不写日志 |
-| 轻量启动器 | `文档评估系统.exe` 约 20KB，调用同目录 `launcher.py` 直接启动桌面软件；**自动识别运行电脑的本机 Python 环境**（自动修复跨电脑复制后 `.venv` 失效的路径，必要时自动准备依赖环境） |
+| 轻量启动器 | `文档评估系统.exe` 约 22KB，调用同目录 `launcher.py` 直接启动桌面软件；**自动识别运行电脑的本机 Python 环境**（自动修复跨电脑复制后 `.venv` 失效的路径，必要时自动准备依赖环境；启动失败弹窗显示具体原因并写入 `%LOCALAPPDATA%\DocEvaluator\launcher.log`） |
 
 ---
 
@@ -26,8 +26,9 @@
 
 1. **直接给其他电脑/用户使用**：把整个 `llm_doc_evaluator` 文件夹拷给对方后双击 `文档评估系统.exe` 即可，无需手动改路径。启动器会自动识别对方电脑的 Python 环境：
    - 若对方装有 **64 位 Python 3.13**：自动重写 `.venv\pyvenv.cfg` 指向本机 Python，直接复用随软件附带的内置依赖包，无需联网；
-   - 若只有其他 Python 3.9+（64 位）：自动用本机 Python 创建 `.venv_auto` 并按 `requirements*.txt` 安装依赖（首次需联网，可能等待几分钟）；
-   - 若电脑完全没有 Python：会弹窗提示安装 64 位 Python（推荐 3.13）后重试。
+   - 若只有其他 Python 3.10+（64 位）：自动用本机 Python 创建 `.venv_auto` 并按 `requirements*.txt` 安装依赖（首次需联网，可能等待几分钟）；
+   - 若电脑完全没有可用 Python：会弹窗提示安装 64 位 Python 3.10+（推荐 3.13）后重试。
+   - 若仍启动失败：会弹窗显示具体错误（不再静默无反应），诊断日志位于 `%LOCALAPPDATA%\DocEvaluator\launcher.log`。
 2. 也可手动安装依赖（开发者 / 已装 Python 环境）：
 
 ```bash
@@ -53,15 +54,15 @@ python -m ui.app --preview            # 导出预览图到 docs/ui_preview/
 gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 ```
 
-启动器为 GUI 子系统（无黑框控制台）；虚拟环境与子进程优先使用 `python.exe` 配合 `CREATE_NO_WINDOW`（兼容缺少 `pythonw.exe` 的 Python 3.12 等环境，同样不弹出控制台），启动失败才弹窗提示。查找 Python 的顺序：
+启动器为 GUI 子系统（无黑框控制台），子进程统一用 `CREATE_NO_WINDOW` 隐藏控制台。**不再调用 `.venv` / `.venv_auto` 的 `Scripts\python.exe`（或 `pythonw.exe`）转发器**：改为直接启动 `pyvenv.cfg` 指向的本机基准 `python.exe`，并通过环境变量 `__PYVENV_LAUNCHER__` 指向虚拟环境入口来激活虚拟环境。这样即使部分电脑（如 Python 3.12）的 venv 转发器静默失败，界面仍能正常启动。查找 Python 的顺序：
 
 1. 环境变量 `DOC_EVAL_PYTHON` 指定的有效解释器；
-2. 项目内 `.venv` / `.venv_auto`：先校验 `pyvenv.cfg` 的 `home` 在本机确实存在才使用（跨电脑复制后旧路径失效会自动跳过）；
-3. 同目录 `python\pythonw.exe` / `python.exe`；
-4. PATH 中的 `pythonw.exe` / `python.exe` / `pyw.exe` / `py.exe`（跳过应用商店占位程序）；
+2. 项目内 `.venv` / `.venv_auto`：读取 `pyvenv.cfg` 的 `home`，确认基准 Python 在本机存在后才使用（跨电脑复制后旧路径失效会自动跳过）；
+3. 同目录 `python\python.exe` / `pythonw.exe`；
+4. PATH 中的 `python.exe` / `pythonw.exe` / `py.exe` / `pyw.exe`（跳过应用商店占位程序）；
 5. 本机常见安装目录（`%LOCALAPPDATA%\Programs\Python\Python3*`、`Program Files\Python3*` 等）。
 
-`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python，按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；若版本不匹配则用本机 Python 新建 `.venv_auto` 并安装依赖；均不可用时明确提示安装 64 位 Python。
+`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python（要求 64 位 Python 3.10+），按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；若版本不匹配则用本机 Python 新建 `.venv_auto` 并安装依赖；启动失败（包括依赖缺失、环境准备失败、界面导入异常）会弹窗显示原因并记录到 `%LOCALAPPDATA%\DocEvaluator\launcher.log`，不会出现「双击没有反应」的静默失败。
 
 ### 模型与 API 配置（主流模型预设，自动匹配地址）
 
@@ -124,9 +125,9 @@ llm_doc_evaluator/
 │   ├── config.py                       # 评估维度、权重、上传限制、长文分段预算、14 项主流模型预设 MODEL_PRESETS
 │   ├── models.py                       # 数据结构（dataclass）
 │   └── report.py                       # 独立 HTML 报告与雷达图渲染（保留能力）
-├── launcher.py                         # 启动入口：自动识别本机 Python、修复/准备环境并启动 ui.app
-├── launcher.c                          # 轻量 exe 启动器源码（自动探测本机 Python 后调用 launcher.py）
-├── 文档评估系统.exe                     # 编译产物（约 20KB）
+├── launcher.py                         # 启动入口：自动识别本机 Python、修复/准备环境、用基准 Python 激活 venv 并启动 ui.app
+├── launcher.c                          # 轻量 exe 启动器源码（自动探测本机 Python 后调用 launcher.py，失败弹窗）
+├── 文档评估系统.exe                     # 编译产物（约 22KB）
 ├── requirements.txt                    # 核心依赖（python-docx、pypdf、fonttools）
 ├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
 ├── prompts/

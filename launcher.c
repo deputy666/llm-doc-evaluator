@@ -5,13 +5,17 @@
  * 编译（MinGW-w64，GUI 子系统，双击不弹出控制台窗口）：
  *   gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
  *
- * 自动识别本机 Python 环境（优先 pythonw.exe，且子进程使用 CREATE_NO_WINDOW）：
+ * 自动识别本机 Python 环境：
  *   1. 环境变量 DOC_EVAL_PYTHON 指定的有效解释器
- *   2. <exe 目录>\.venv 或 .venv_auto\Scripts\pythonw.exe / python.exe
- *      （仅当 pyvenv.cfg 中 home 指向的本机基准 Python 确实存在时才使用）
- *   3. <exe 目录>\python\pythonw.exe / python.exe
- *   4. PATH 中的 pythonw.exe / python.exe / pyw.exe / py.exe（跳过应用商店占位程序）
+ *   2. <exe 目录>\.venv 或 .venv_auto：读取 pyvenv.cfg 的 home，确认本机基准
+ *      python.exe 存在后直接启动基准 Python，并通过 __PYVENV_LAUNCHER__ 激活
+ *      虚拟环境（不依赖可能静默失败的 venv 转发器）
+ *   3. <exe 目录>\python\python.exe
+ *   4. PATH 中的 python.exe / pythonw.exe / py.exe / pyw.exe（跳过应用商店占位）
  *   5. 本机常见安装目录（%LOCALAPPDATA%\Programs\Python、Program Files、C:\Python3*）
+ *
+ * 子进程以非 0 退出码结束时，读取 launcher.py 写入的 launcher_error.txt 弹窗，
+ * 避免隐藏控制台导致「点了没有任何反应」。
  */
 
 #ifndef UNICODE
@@ -26,9 +30,13 @@
 #include <string.h>
 
 #define PATH_CAP 32768
+#define ERROR_FILE_NAME L"launcher_error.txt"
+#define ERROR_SHOWN_FILE_NAME L"launcher_error_shown.txt"
+
+static wchar_t g_venv_launcher[PATH_CAP] = L"";
 
 static void show_error(const wchar_t *msg) {
-    MessageBoxW(NULL, msg, L"大模型生成文档评估系统", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, msg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
 }
 
 static int file_exists(const wchar_t *path) {
@@ -59,12 +67,90 @@ static int contains_ci(const wchar_t *text, const wchar_t *needle) {
     return 0;
 }
 
+/* 诊断文件所在目录：%LOCALAPPDATA%\DocEvaluator（可用 DOC_EVAL_CONFIG_DIR 覆盖） */
+static int state_path(wchar_t *out, DWORD cap, const wchar_t *filename) {
+    wchar_t dir[PATH_CAP];
+    DWORD n = GetEnvironmentVariableW(L"DOC_EVAL_CONFIG_DIR", dir, PATH_CAP);
+    if (!(n > 0 && n < PATH_CAP)) {
+        n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, PATH_CAP);
+        if (!(n > 0 && n < PATH_CAP)) {
+            n = GetEnvironmentVariableW(L"APPDATA", dir, PATH_CAP);
+        }
+        if (!(n > 0 && n < PATH_CAP)) return 0;
+        if (wcslen(dir) + wcslen(L"\\DocEvaluator") + 1 >= PATH_CAP) return 0;
+        wcscat(dir, L"\\DocEvaluator");
+    }
+    if (wcslen(dir) + wcslen(filename) + 2 >= PATH_CAP) return 0;
+    int written = _snwprintf(out, cap, L"%ls\\%ls", dir, filename);
+    return written > 0 && (DWORD)written < cap;
+}
+
+static void clear_state_files(void) {
+    wchar_t path[PATH_CAP];
+    if (state_path(path, PATH_CAP, ERROR_FILE_NAME)) DeleteFileW(path);
+    if (state_path(path, PATH_CAP, ERROR_SHOWN_FILE_NAME)) DeleteFileW(path);
+}
+
+/* 子进程失败时显示具体错误；若 Python 已弹过窗则跳过 */
+static void show_child_error(DWORD code) {
+    wchar_t marker[PATH_CAP];
+    if (state_path(marker, PATH_CAP, ERROR_SHOWN_FILE_NAME) && file_exists(marker)) {
+        return;
+    }
+    wchar_t err_path[PATH_CAP];
+    static char buf[16384];
+    size_t len = 0;
+    if (state_path(err_path, PATH_CAP, ERROR_FILE_NAME)) {
+        FILE *fp = _wfopen(err_path, L"rb");
+        if (fp) {
+            len = fread(buf, 1, sizeof(buf) - 1, fp);
+            fclose(fp);
+        }
+    }
+    if (len > 0) {
+        buf[len] = '\0';
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                           buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
+            buf[--len] = '\0';
+        }
+        if (len > 0) {
+            static wchar_t wmsg[16384];
+            int wn = MultiByteToWideChar(CP_UTF8, 0, buf, -1, wmsg, 16384);
+            if (wn > 0) {
+                MessageBoxW(NULL, wmsg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
+                return;
+            }
+        }
+    }
+    wchar_t log_path[PATH_CAP];
+    if (!state_path(log_path, PATH_CAP, L"launcher.log")) {
+        wcscpy(log_path, L"%LOCALAPPDATA%\\DocEvaluator\\launcher.log");
+    }
+    static wchar_t msg[PATH_CAP + 256];
+    _snwprintf(
+        msg,
+        PATH_CAP + 256,
+        L"程序启动失败（退出码 %lu）。\n请查看日志：%ls",
+        code,
+        log_path
+    );
+    MessageBoxW(NULL, msg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
+}
+
 /*
- * 校验项目内虚拟环境是否能在本机使用：读取 <root>\<venv>\pyvenv.cfg，
- * 解析 home = ...，并确认该目录下存在 pythonw.exe 或 python.exe。
- * 复制到其他电脑/用户后 home 仍是原作者路径时返回 0，跳过该 .venv。
+ * 解析 <root>\<venv_name>\pyvenv.cfg：
+ *   - 读取 home = ...，确认 home\python.exe（或 pythonw.exe）在本机存在；
+ *   - 成功时输出基准 Python 路径，以及用于 __PYVENV_LAUNCHER__ 的 venv 入口路径。
+ * 复制到其他电脑后 home 仍指向原作者路径时返回 0，跳过该虚拟环境。
  */
-static int venv_base_ok(const wchar_t *root, const wchar_t *venv_name) {
+static int find_venv_base(
+    const wchar_t *root,
+    const wchar_t *venv_name,
+    wchar_t *base_out,
+    DWORD base_cap,
+    wchar_t *launcher_out,
+    DWORD launcher_cap
+) {
     wchar_t cfg_path[PATH_CAP];
     if (!join_path(root, L"\\", cfg_path, PATH_CAP)) return 0;
     size_t len = wcslen(cfg_path);
@@ -74,7 +160,7 @@ static int venv_base_ok(const wchar_t *root, const wchar_t *venv_name) {
 
     FILE *fp = _wfopen(cfg_path, L"rb");
     if (!fp) return 0;
-    char buf[8192];
+    static char buf[8192];
     size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
     fclose(fp);
     buf[n] = '\0';
@@ -115,10 +201,24 @@ static int venv_base_ok(const wchar_t *root, const wchar_t *venv_name) {
     }
     if (!home[0]) return 0;
 
-    wchar_t candidate[PATH_CAP];
-    if (join_path(home, L"\\pythonw.exe", candidate, PATH_CAP) && file_exists(candidate)) return 1;
-    if (join_path(home, L"\\python.exe", candidate, PATH_CAP) && file_exists(candidate)) return 1;
-    return 0;
+    wchar_t cand[PATH_CAP];
+    int ok = 0;
+    if (join_path(home, L"\\python.exe", cand, PATH_CAP) && file_exists(cand)) {
+        ok = 1;
+    } else if (join_path(home, L"\\pythonw.exe", cand, PATH_CAP) && file_exists(cand)) {
+        ok = 1;
+    }
+    if (!ok || wcslen(cand) >= base_cap) return 0;
+    wcscpy(base_out, cand);
+
+    wchar_t launcher[PATH_CAP];
+    if (!join_path(root, L"\\", launcher, PATH_CAP)) return 0;
+    if (wcslen(launcher) + wcslen(venv_name) + wcslen(L"\\Scripts\\python.exe") + 1 >= PATH_CAP) return 0;
+    wcscat(launcher, venv_name);
+    wcscat(launcher, L"\\Scripts\\python.exe");
+    if (wcslen(launcher) >= launcher_cap) return 0;
+    wcscpy(launcher_out, launcher);
+    return 1;
 }
 
 static int scan_python_root(const wchar_t *root, wchar_t *out, DWORD cap) {
@@ -135,12 +235,12 @@ static int scan_python_root(const wchar_t *root, wchar_t *out, DWORD cap) {
         if (wcslen(dir) + wcslen(fd.cFileName) + 1 >= PATH_CAP) continue;
         wcscat(dir, fd.cFileName);
         wchar_t cand[PATH_CAP];
-        if (join_path(dir, L"\\pythonw.exe", cand, PATH_CAP) && file_exists(cand)) {
-            if (join_path(dir, L"\\pythonw.exe", out, cap)) found = 1;
-            break;
-        }
         if (join_path(dir, L"\\python.exe", cand, PATH_CAP) && file_exists(cand)) {
             if (join_path(dir, L"\\python.exe", out, cap)) found = 1;
+            break;
+        }
+        if (join_path(dir, L"\\pythonw.exe", cand, PATH_CAP) && file_exists(cand)) {
+            if (join_path(dir, L"\\pythonw.exe", out, cap)) found = 1;
             break;
         }
     } while (FindNextFileW(h, &fd));
@@ -168,6 +268,7 @@ static int find_common_python(wchar_t *out, DWORD cap) {
 }
 
 static int find_python(wchar_t *out, DWORD cap) {
+    g_venv_launcher[0] = L'\0';
     wchar_t dir[PATH_CAP];
     int has_dir = exe_dir(dir, PATH_CAP);
 
@@ -180,21 +281,13 @@ static int find_python(wchar_t *out, DWORD cap) {
     if (has_dir) {
         const wchar_t *venvs[] = {L".venv", L".venv_auto"};
         for (int i = 0; i < 2; i++) {
-            if (!venv_base_ok(dir, venvs[i])) continue;
             wchar_t base[PATH_CAP];
-            if (!join_path(dir, L"\\", base, PATH_CAP)) continue;
-            if (wcslen(base) + wcslen(venvs[i]) + 1 >= PATH_CAP) continue;
-            wcscat(base, venvs[i]);
-            /* 优先 python.exe：部分本机 Python 缺 pythonw.exe 时其 venv 的 pythonw 转发器
-             * 会报「Unable to create process」；python.exe 配合 CREATE_NO_WINDOW 同样无黑框。 */
-            const wchar_t *scripts[] = {L"\\Scripts\\python.exe", L"\\Scripts\\pythonw.exe"};
-            for (int j = 0; j < 2; j++) {
-                wchar_t cand[PATH_CAP];
-                if (join_path(base, scripts[j], cand, PATH_CAP) && file_exists(cand)) {
-                    if (wcslen(cand) < cap) {
-                        wcscpy(out, cand);
-                        return 1;
-                    }
+            wchar_t launcher[PATH_CAP];
+            if (find_venv_base(dir, venvs[i], base, PATH_CAP, launcher, PATH_CAP)) {
+                if (wcslen(base) < cap) {
+                    wcscpy(out, base);
+                    wcscpy(g_venv_launcher, launcher);
+                    return 1;
                 }
             }
         }
@@ -209,7 +302,7 @@ static int find_python(wchar_t *out, DWORD cap) {
         }
     }
 
-    const wchar_t *from_path[] = {L"pythonw.exe", L"python.exe", L"pyw.exe", L"py.exe"};
+    const wchar_t *from_path[] = {L"python.exe", L"pythonw.exe", L"py.exe", L"pyw.exe"};
     for (int i = 0; i < (int)(sizeof(from_path) / sizeof(from_path[0])); i++) {
         DWORD n = SearchPathW(NULL, from_path[i], NULL, cap, out, NULL);
         if (n > 0 && n < cap && !contains_ci(out, L"\\WindowsApps\\") && file_exists(out)) {
@@ -244,11 +337,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         return 1;
     }
 
+    clear_state_files();
+
     wchar_t python[PATH_CAP];
     if (!find_python(python, PATH_CAP) || !file_exists(python)) {
         show_error(
             L"未检测到可用的本机 Python 3 运行环境。\n"
-            L"请先安装 64 位 Python 3.9 及以上版本（推荐 Python 3.13），再重新运行软件。\n"
+            L"请先安装 64 位 Python 3.10 及以上版本（推荐 Python 3.13），再重新运行软件。\n"
             L"launcher.py 会自动识别本机 Python 并准备所需依赖。");
         return 1;
     }
@@ -270,8 +365,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     ZeroMemory(&pi, sizeof(pi));
     si.cb = sizeof(si);
 
-    /* 标记子进程为无控制台启动，供 launcher.py 选择隐藏/转发方式 */
+    /* 标记子进程为无控制台启动；若使用虚拟环境，用基准 Python + 激活变量绕过 venv 转发器 */
     SetEnvironmentVariableW(L"DOC_EVAL_WINDOWLESS", L"1");
+    if (g_venv_launcher[0]) {
+        SetEnvironmentVariableW(L"__PYVENV_LAUNCHER__", g_venv_launcher);
+    } else {
+        SetEnvironmentVariableW(L"__PYVENV_LAUNCHER__", NULL);
+    }
 
     if (!CreateProcessW(python, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
         wchar_t msg[512];
@@ -285,5 +385,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    if (code != 0) {
+        show_child_error(code);
+    }
     return (int)code;
 }

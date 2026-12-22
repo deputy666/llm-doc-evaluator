@@ -7,11 +7,14 @@ launcher.py
     python launcher.py
 
 环境自适应（供其他电脑/用户直接运行）：
-    1. 当前 Python 已装好 PySide6 等依赖时直接启动；
-    2. 项目内置 .venv 若因复制到其他电脑导致 pyvenv.cfg 中的基准 Python 路径失效，
-       自动发现本机 Python（同版本 3.13 优先），重写 pyvenv.cfg 复用内置 site-packages；
-    3. 本机没有匹配版本时，使用本机 Python 3.9+（64 位）自动创建 .venv_auto 并安装依赖；
-    4. 本机没有可用 Python 时给出明确提示。
+    1. 当前 Python（含通过 __PYVENV_LAUNCHER__ 激活的虚拟环境）已装好依赖时直接启动；
+    2. 校验并复用项目内 .venv / .venv_auto：若 pyvenv.cfg 记录的基准 Python 失效，
+       自动发现本机匹配版本 Python 并重写配置；
+    3. 不依赖 venv 的 Scripts\\python.exe / pythonw.exe 转发器：统一用
+       「基准 Python + __PYVENV_LAUNCHER__」激活虚拟环境，避免部分电脑上
+       转发器静默失败导致双击没有反应；
+    4. 本机没有匹配版本时，使用本机 Python 3.10+（64 位）自动创建 .venv_auto 并安装依赖；
+    5. 本机没有可用 Python 时给出明确中文提示并写入日志。
 """
 
 import os
@@ -19,16 +22,25 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import traceback
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_DIR = PROJECT_ROOT / ".venv"
 AUTO_VENV_DIR = PROJECT_ROOT / ".venv_auto"
 REQUIRED_IMPORTS = ("PySide6", "docx", "pypdf", "fontTools")
-MIN_VERSION = (3, 9)
+MIN_VERSION = (3, 10)
 PREFERRED_MIN_VERSION = (3, 10)
+PREFERRED_VENV_MINOR = (3, 13)
 RELAUNCH_FLAG = "DOC_EVAL_RELAUNCHED"
+WINDOWLESS_FLAG = "DOC_EVAL_WINDOWLESS"
+VENV_LAUNCHER_ENV = "__PYVENV_LAUNCHER__"
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+ERROR_FILE_NAME = "launcher_error.txt"
+ERROR_SHOWN_FILE_NAME = "launcher_error_shown.txt"
+LOG_FILE_NAME = "launcher.log"
 
 _python_probe_cache = {}
 
@@ -37,28 +49,104 @@ def _is_windows():
     return sys.platform == "win32"
 
 
+def _state_dir():
+    """诊断文件目录：与软件本机配置同级的用户目录，不写入项目文件夹。"""
+    override = os.environ.get("DOC_EVAL_CONFIG_DIR")
+    if override:
+        return Path(override)
+    if _is_windows():
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        if base:
+            return Path(base) / "DocEvaluator"
+    return Path.home() / ".doc_evaluator"
+
+
+def _log(message):
+    try:
+        folder = _state_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / LOG_FILE_NAME
+        try:
+            if path.stat().st_size > 200_000:
+                path.write_text("", encoding="utf-8")
+        except OSError:
+            pass
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message))
+    except Exception:
+        pass
+
+
+def _error_file():
+    return _state_dir() / ERROR_FILE_NAME
+
+
+def _error_shown_file():
+    return _state_dir() / ERROR_SHOWN_FILE_NAME
+
+
 def _is_running_windowless():
     """判断当前是否由 GUI exe 以无控制台方式拉起。"""
     if os.environ.get("DOC_EVAL_CONSOLE") == "1":
         return False
-    if os.environ.get("DOC_EVAL_WINDOWLESS") == "1":
+    if os.environ.get(WINDOWLESS_FLAG) == "1":
         return True
     if Path(sys.executable).name.lower().startswith("pythonw"):
         return True
     return sys.stdout is None
 
 
+def _clean_env():
+    """基础环境变量：去掉虚拟环境激活标记与重启标记，避免影响子解释器探测。"""
+    result = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper == VENV_LAUNCHER_ENV:
+            continue
+        if upper == RELAUNCH_FLAG:
+            continue
+        result[key] = value
+    return result
+
+
+def _venv_launch_env(venv_dir):
+    """基准 Python 激活指定虚拟环境所需的环境变量。"""
+    env = _clean_env()
+    env[VENV_LAUNCHER_ENV] = str(Path(venv_dir) / "Scripts" / "python.exe")
+    return env
+
+
 def _show_message(message, error=True):
-    """无控制台模式下用系统弹窗提示；有控制台时写入 stderr/stdout。"""
-    if _is_windows():
+    """弹窗/输出提示并记录日志。
+
+    无控制台模式下错误会记录到 launcher_error.txt 并同时弹窗；GUI exe 检测到
+    error_shown 标记后不再重复弹窗。信息类提示直接弹窗。
+    """
+    _log(("ERROR: " if error else "INFO: ") + message)
+    if error:
+        try:
+            path = _error_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(message, encoding="utf-8")
+        except OSError:
+            pass
+    if _is_windows() and _is_running_windowless():
         try:
             import ctypes
 
             flags = 0x10 if error else 0x40
             ctypes.windll.user32.MessageBoxW(None, message, "文档评估系统", flags)
-            return
+            if error:
+                try:
+                    path = _error_shown_file()
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("1", encoding="utf-8")
+                except OSError:
+                    pass
         except Exception:
-            pass
+            if not error:
+                pass
+        return
     stream = sys.stderr if error else sys.stdout
     try:
         stream.write(message + "\n")
@@ -66,9 +154,11 @@ def _show_message(message, error=True):
         pass
 
 
-def _run_capture(args, timeout=None):
+def _run_capture(args, timeout=None, env=None):
     """在后台静默执行命令并捕获输出（不弹出控制台窗口）。"""
     kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": timeout}
+    if env is not None:
+        kwargs["env"] = env
     if _is_windows():
         kwargs["creationflags"] = CREATE_NO_WINDOW
     return subprocess.run([str(a) for a in args], **kwargs)
@@ -109,6 +199,8 @@ def _probe_python(exe):
     if not exe:
         return None
     path = _console_exe(exe)
+    if path.name.lower() in ("py.exe", "pyw.exe"):
+        return None
     key = os.path.normcase(os.path.abspath(str(path)))
     if key in _python_probe_cache:
         return _python_probe_cache[key]
@@ -121,11 +213,12 @@ def _probe_python(exe):
                 "import sys,struct;print('%d.%d.%d' % sys.version_info[:3]);print(struct.calcsize('P')*8)",
             ],
             timeout=10,
+            env=_clean_env(),
         )
         if proc.returncode == 0:
             lines = [line.strip() for line in _decode(proc.stdout).splitlines() if line.strip()]
             if len(lines) >= 2:
-                match = re.match(r"(\d+)\.(\d+)\.(\d+)", lines[-2] if not lines[-2].isdigit() else lines[0])
+                match = re.match(r"(\d+)\.(\d+)\.(\d+)", lines[0])
                 bits = int(lines[-1]) if lines[-1].isdigit() else 64
                 if match:
                     version = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
@@ -150,9 +243,15 @@ def _current_has_deps():
     return True
 
 
-def _interpreter_has_deps(exe):
+def _interpreter_has_deps(exe, venv_dir=None):
+    """校验指定 Python（可选激活虚拟环境）能否导入全部运行依赖。"""
+    env = _venv_launch_env(venv_dir) if venv_dir else _clean_env()
     try:
-        proc = _run_capture([str(exe), "-c", "import PySide6, docx, pypdf, fontTools"], timeout=30)
+        proc = _run_capture(
+            [str(exe), "-c", "import PySide6, docx, pypdf, fontTools"],
+            timeout=45,
+            env=env,
+        )
         return proc.returncode == 0
     except Exception:
         return False
@@ -175,6 +274,14 @@ def _discover_python_paths():
         lowered = full.lower()
         if "\\windowsapps\\" in lowered:  # Windows 应用商店占位程序，不是真实 Python
             return
+        # 跳过 venv 的 Scripts\python.exe 转发器：统一探测并使用其基准 Python，
+        # 避免转发器本身异常时误判为不可用或重复执行。
+        try:
+            candidate = Path(full)
+            if candidate.parent.name.lower() == "scripts" and (candidate.parent.parent / "pyvenv.cfg").is_file():
+                return
+        except Exception:
+            pass
         key = os.path.normcase(full)
         if key in seen:
             return
@@ -183,6 +290,16 @@ def _discover_python_paths():
 
     add(sys.executable)
     add(_console_exe(sys.executable))
+    # 通过 __PYVENV_LAUNCHER__ 激活 venv 时，sys.executable 可能是 venv 转发器路径，
+    # 同时加入实际基准 Python（sys._base_executable / sys.base_prefix），避免探测受转发器影响
+    try:
+        add(getattr(sys, "_base_executable", ""))
+    except Exception:
+        pass
+    try:
+        add(Path(sys.base_prefix) / "python.exe")
+    except Exception:
+        pass
     add(os.environ.get("DOC_EVAL_PYTHON"))
     try:
         add(PROJECT_ROOT / "python" / "python.exe")
@@ -210,7 +327,7 @@ def _discover_python_paths():
             py_candidates.append(py_in_windows)
         for py_exe in py_candidates:
             try:
-                proc = _run_capture([py_exe, "-0p"], timeout=8)
+                proc = _run_capture([py_exe, "-0p"], timeout=8, env=_clean_env())
                 for line in _decode(proc.stdout).splitlines():
                     match = re.search(r"([A-Za-z]:\\.*?python\.exe)", line, re.IGNORECASE)
                     if match:
@@ -288,10 +405,18 @@ def _discover_python_paths():
 
 def _all_python_infos():
     infos = []
+    seen = set()
     for path in _discover_python_paths():
         info = _probe_python(path)
-        if info and info["version"] >= MIN_VERSION and info["bits"] == 64:
-            infos.append(info)
+        if not info:
+            continue
+        if info["version"] < MIN_VERSION or info["bits"] != 64:
+            continue
+        key = os.path.normcase(info["exe"])
+        if key in seen:
+            continue
+        seen.add(key)
+        infos.append(info)
     return infos
 
 
@@ -311,7 +436,7 @@ def _find_python(required_minor=None):
             return info
     preferred = [info for info in infos if info["version"] >= PREFERRED_MIN_VERSION]
     if preferred:
-        preferred.sort(key=lambda x: (x["version"][:2] == (3, 13), x["version"]), reverse=True)
+        preferred.sort(key=lambda x: (x["version"][:2] == PREFERRED_VENV_MINOR, x["version"]), reverse=True)
         return preferred[0]
     infos.sort(key=lambda x: x["version"], reverse=True)
     return infos[0]
@@ -344,22 +469,6 @@ def _venv_info(venv_dir):
     }
 
 
-def _venv_python(venv_dir, windowless=True):
-    """优先返回虚拟环境的 python.exe。
-
-    部分本机 Python（如部分精简/商店安装）不带 pythonw.exe 或 pythonw 虚拟转发器
-    无法创建进程；python.exe 配合 CREATE_NO_WINDOW 同样不会弹出控制台窗口，
-    且前一步依赖探测已确认它能正常导入运行组件。
-    """
-    scripts = Path(venv_dir) / "Scripts"
-    names = ("python.exe", "pythonw.exe") if windowless else ("python.exe", "pythonw.exe")
-    for name in names:
-        candidate = scripts / name
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 def _write_venv_cfg(venv_dir, base_exe, version_str):
     """把 pyvenv.cfg 重写到本机实际存在的基准 Python，复用原有 site-packages。"""
     base_exe = os.path.abspath(str(base_exe))
@@ -376,17 +485,14 @@ def _write_venv_cfg(venv_dir, base_exe, version_str):
     (Path(venv_dir) / "pyvenv.cfg").write_text(content, encoding="utf-8")
 
 
-def _venv_has_deps(venv_dir):
-    py = Path(venv_dir) / "Scripts" / "python.exe"
-    if not py.is_file():
-        return False
-    return _interpreter_has_deps(py)
+def _venv_has_deps(venv_dir, base_exe):
+    return _interpreter_has_deps(base_exe, venv_dir)
 
 
-def _install_requirements(venv_dir):
-    venv_py = Path(venv_dir) / "Scripts" / "python.exe"
+def _install_requirements(venv_dir, base_exe):
+    """用基准 Python + 虚拟环境激活标记安装依赖（绕过可能失效的 venv 转发器）。"""
     args = [
-        str(venv_py),
+        str(base_exe),
         "-m",
         "pip",
         "install",
@@ -396,17 +502,15 @@ def _install_requirements(venv_dir):
         "-r",
         str(PROJECT_ROOT / "requirements-ui.txt"),
     ]
-    proc = _run_capture(args, timeout=1200)
+    proc = _run_capture(args, timeout=1800, env=_venv_launch_env(venv_dir))
     if proc.returncode != 0:
         raise RuntimeError("依赖安装失败（需要联网）：" + _tail(proc))
 
 
 def _ensure_environment():
-    """返回应使用的项目环境 Python 路径；若无法准备则抛出带原因的异常。"""
-    windowless = _is_running_windowless()
-
-    # 1. 尝试复用内置 .venv / 已生成的 .venv_auto：按版本匹配本机 Python 并重写基路径
+    """返回 (基准 Python 路径, 虚拟环境目录或 None)；无法准备时抛异常。"""
     errors = []
+    # 1. 复用内置 .venv / 已生成的 .venv_auto：按版本匹配本机 Python 并修复基路径
     for venv_dir in (VENV_DIR, AUTO_VENV_DIR):
         if not venv_dir.is_dir():
             continue
@@ -427,10 +531,9 @@ def _ensure_environment():
         except OSError as exc:
             errors.append("写入 %s/pyvenv.cfg 失败：%s" % (venv_dir.name, exc))
             continue
-        if _venv_has_deps(venv_dir):
-            python_exe = _venv_python(venv_dir, windowless)
-            if python_exe:
-                return python_exe
+        if _venv_has_deps(venv_dir, base["exe"]):
+            _log("复用 %s（基准 Python %s）" % (venv_dir.name, base["exe"]))
+            return base["exe"], venv_dir
         # 版本匹配但依赖缺失/不完整：自动补装
         _show_message(
             "检测到本机 Python %s，正在自动完善软件运行依赖（首次可能需要几分钟，请保持联网）…"
@@ -438,14 +541,12 @@ def _ensure_environment():
             error=False,
         )
         try:
-            _install_requirements(venv_dir)
+            _install_requirements(venv_dir, base["exe"])
         except Exception as exc:
             errors.append("%s 依赖安装失败：%s" % (venv_dir.name, exc))
             continue
-        if _venv_has_deps(venv_dir):
-            python_exe = _venv_python(venv_dir, windowless)
-            if python_exe:
-                return python_exe
+        if _venv_has_deps(venv_dir, base["exe"]):
+            return base["exe"], venv_dir
         errors.append("%s 安装依赖后仍无法导入运行组件" % venv_dir.name)
 
     # 2. 没有可用内置包时，用本机任意兼容的 Python 新建独立运行环境
@@ -453,7 +554,7 @@ def _ensure_environment():
     if base is None:
         detail = "；".join(errors[-2:]) if errors else "未检测到 Python 3"
         raise RuntimeError(
-            "未检测到可用的本机 64 位 Python 3.9+ 运行环境（推荐 Python 3.13）。"
+            "未检测到可用的本机 64 位 Python 3.10+ 运行环境（推荐 Python 3.13）。"
             "请先安装 Python 后重新运行软件。\n" + detail
         )
     _show_message(
@@ -462,29 +563,32 @@ def _ensure_environment():
         error=False,
     )
     try:
-        proc = _run_capture([base["exe"], "-m", "venv", "--clear", str(AUTO_VENV_DIR)], timeout=300)
+        proc = _run_capture(
+            [base["exe"], "-m", "venv", "--clear", str(AUTO_VENV_DIR)],
+            timeout=300,
+            env=_clean_env(),
+        )
         if proc.returncode != 0:
             raise RuntimeError("创建虚拟环境失败：" + _tail(proc))
-        _install_requirements(AUTO_VENV_DIR)
+        _install_requirements(AUTO_VENV_DIR, base["exe"])
     except Exception as exc:
         raise RuntimeError("自动准备运行环境失败：" + str(exc))
-    if not _venv_has_deps(AUTO_VENV_DIR):
+    if not _venv_has_deps(AUTO_VENV_DIR, base["exe"]):
         raise RuntimeError("自动准备运行环境失败：依赖校验未通过。")
-    python_exe = _venv_python(AUTO_VENV_DIR, windowless)
-    if python_exe is None:
-        raise RuntimeError("自动准备运行环境失败：未生成 Python 解释器。")
-    return python_exe
+    return base["exe"], AUTO_VENV_DIR
 
 
-def _relaunch(python_exe):
-    """使用已准备好的环境重新启动本入口（保留命令行参数与环境变量）。"""
-    cmd = [str(python_exe), str(Path(__file__).resolve())] + sys.argv[1:]
-    env = os.environ.copy()
+def _relaunch(base_exe, venv_dir):
+    """使用已准备好的基准 Python（带虚拟环境激活标记）重新启动本入口。"""
+    cmd = [str(base_exe), str(Path(__file__).resolve())] + sys.argv[1:]
+    env = _venv_launch_env(venv_dir) if venv_dir else _clean_env()
     env[RELAUNCH_FLAG] = "1"
     kwargs = {"env": env}
     if _is_windows() and _is_running_windowless():
-        # python.exe 在无控制台的 GUI 父进程中用 CREATE_NO_WINDOW 启动，不显示黑框
         kwargs["creationflags"] = CREATE_NO_WINDOW
+        kwargs["stdin"] = subprocess.DEVNULL
+        kwargs["stdout"] = subprocess.DEVNULL
+        kwargs["stderr"] = subprocess.DEVNULL
     try:
         proc = subprocess.run(cmd, **kwargs)
         return int(proc.returncode)
@@ -499,6 +603,7 @@ def _run_ui():
 
         return run_app()
     except Exception as exc:  # 启动阶段依赖缺失/导入失败等
+        _log(traceback.format_exc())
         _show_message("程序启动失败：" + str(exc))
         return 1
 
@@ -509,9 +614,10 @@ def main() -> int:
             return _run_ui()
         if _current_has_deps():
             return _run_ui()
-        python_exe = _ensure_environment()
-        return _relaunch(python_exe)
+        base_exe, venv_dir = _ensure_environment()
+        return _relaunch(base_exe, venv_dir)
     except Exception as exc:  # 环境检测/准备失败时给出明确提示
+        _log(traceback.format_exc())
         _show_message("程序启动失败：" + str(exc))
         return 1
 
