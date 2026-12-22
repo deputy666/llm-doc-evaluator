@@ -16,7 +16,7 @@
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
 | 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议；附长文覆盖/截断提示与提示词缓存命中统计 |
 | API 隐私保护 | 配置仅保存在本机 `%APPDATA%\DocEvaluator\config.json`；API Key 经 Windows DPAPI 加密存储，界面只显示掩码、不写日志 |
-| 轻量启动器 | `文档评估系统.exe` 约 22KB，调用同目录 `launcher.py` 直接启动桌面软件；**自动识别运行电脑的本机 Python 环境**（自动修复跨电脑复制后 `.venv` 失效的路径，必要时自动准备依赖环境；启动失败弹窗显示具体原因并写入 `%LOCALAPPDATA%\DocEvaluator\launcher.log`） |
+| 轻量启动器 | `文档评估系统.exe` 约 22KB，调用同目录 `launcher.py` 直接启动桌面软件；**自动识别本机 Python 环境**（自动修复跨电脑 `.venv` 路径），固定版本依赖在临时目录安装并校验后原子切换，按副本独立记录锁与日志，启动失败弹窗显示原因 |
 
 ---
 
@@ -26,16 +26,18 @@
 
 1. **直接给其他电脑/用户使用**：把整个 `llm_doc_evaluator` 文件夹拷给对方后双击 `文档评估系统.exe` 即可，无需手动改路径。启动器会自动识别对方电脑的 Python 环境：
    - 若对方装有 **64 位 Python 3.13**：自动重写 `.venv\pyvenv.cfg` 指向本机 Python，直接复用随软件附带的内置依赖包，无需联网；
-   - 若只有其他 Python 3.10+（64 位）：自动用本机 Python 创建 `.venv_auto` 并按 `requirements*.txt` 安装依赖（首次需联网，可能等待几分钟）；
+   - 若只有其他 Python 3.10+（64 位）：自动用本机 Python 在临时目录 `.venv_auto.building-<pid>` 创建全新环境并安装**固定版本**依赖（首次需联网，可能等待几分钟）；校验全部固定版本与 `ui.app` 可导入后，再原子切换到 `.venv_auto`，旧环境备份保留，失败不会破坏可用环境；
    - 若电脑完全没有可用 Python：会弹窗提示安装 64 位 Python 3.10+（推荐 3.13）后重试。
-   - 若仍启动失败：会弹窗显示具体错误（不再静默无反应），诊断日志位于 `%LOCALAPPDATA%\DocEvaluator\launcher.log`。
-   - 首次安装依赖时若遇到文件被占用（杀毒扫描、残留进程等）或网络短暂波动，会自动等待后重试；同一时间只允许一个实例启动/准备环境，安装期间重复双击会提示「已在运行或正在准备运行环境，请勿重复打开」，避免多进程同时写入 `.venv_auto` 造成文件占用。
+   - 若仍启动失败：会弹窗显示具体错误（不再静默无反应），诊断日志位于 `%LOCALAPPDATA%\DocEvaluator\launcher-<副本id>.log`。
+   - 依赖安装时若遇到文件被占用（杀毒扫描、残留进程等）或网络短暂波动，会自动等待后重试 4 次；同一副本安装期间重复双击会提示「已在运行或正在准备运行环境，请勿重复打开」并退出。
 2. 也可手动安装依赖（开发者 / 已装 Python 环境）：
 
 ```bash
 cd llm_doc_evaluator
 pip install -r requirements.txt -r requirements-ui.txt
 ```
+
+> 依赖版本全部固定（`==`）：`fonttools==4.69.1`、`lxml==6.2.1`、`pypdf==7.4.2`、`python-docx==1.2.0`、`typing_extensions==4.16.0`、`PySide6-Essentials==6.12.1`、`shiboken6==6.12.1`。`launcher.py` 使用环境前会核对已安装版本，必须全部一致且可导入 `ui.app`，否则在临时目录重建 `.venv_auto`。
 
 3. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
 4. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
@@ -63,7 +65,7 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 4. PATH 中的 `python.exe` / `pythonw.exe` / `py.exe` / `pyw.exe`（跳过应用商店占位程序）；
 5. 本机常见安装目录（`%LOCALAPPDATA%\Programs\Python\Python3*`、`Program Files\Python3*` 等）。
 
-`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python（要求 64 位 Python 3.10+），按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；若版本不匹配则用本机 Python 新建 `.venv_auto` 并安装依赖（`pip --no-input --retries 5 --timeout 60`，遇到文件占用/网络错误最多等待重试 4 次）；启动失败（包括依赖缺失、环境准备失败、界面导入异常）会弹窗显示原因并记录到 `%LOCALAPPDATA%\DocEvaluator\launcher.log`，不会出现「双击没有反应」的静默失败。单实例锁文件为 `%LOCALAPPDATA%\DocEvaluator\launcher.lock`，重复启动时弹窗提示等待，避免多个进程同时清理/写入 `.venv_auto`。
+`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python（要求 64 位 Python 3.10+），按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；已安装版本与 `requirements*.txt` 固定版本不一致或依赖缺失时，在临时目录 `.venv_auto.building-<pid>` 创建全新环境并安装固定版本依赖（`pip --no-input --retries 5 --timeout 60`，文件占用/网络错误最多重试 4 次），校验固定版本与 `ui.app` 导入通过后原子切换到 `.venv_auto`（旧目录备份为 `.venv_auto.old-<pid>`，失败可还原），不在正在使用的旧环境中直接安装。启动失败（依赖缺失、环境准备失败、界面导入异常）会弹窗显示原因并记录到 `%LOCALAPPDATA%\DocEvaluator\launcher-<副本id>.log`，不会静默失败。锁、日志与错误文件按软件副本（项目路径 FNV 哈希）分别命名为 `launcher-<id>.lock`、`launcher-<id>.log`、`launcher_error-<id>.txt`，同一副本重复启动会弹窗提示等待，不同副本互不影响。
 
 ### 模型与 API 配置（主流模型预设，自动匹配地址）
 
@@ -129,8 +131,8 @@ llm_doc_evaluator/
 ├── launcher.py                         # 启动入口：自动识别本机 Python、修复/准备环境、用基准 Python 激活 venv 并启动 ui.app
 ├── launcher.c                          # 轻量 exe 启动器源码（自动探测本机 Python 后调用 launcher.py，失败弹窗）
 ├── 文档评估系统.exe                     # 编译产物（约 22KB）
-├── requirements.txt                    # 核心依赖（python-docx、pypdf、fonttools）
-├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
+├── requirements.txt                    # 核心依赖（全部 == 固定版本：fonttools/lxml/pypdf/python-docx/typing_extensions）
+├── requirements-ui.txt                 # 界面依赖（固定版本：PySide6-Essentials / shiboken6）
 ├── prompts/
 │   └── evaluation_prompt.md            # 大模型提示词留档
 └── docs/

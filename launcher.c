@@ -14,8 +14,10 @@
  *   4. PATH 中的 python.exe / pythonw.exe / py.exe / pyw.exe（跳过应用商店占位）
  *   5. 本机常见安装目录（%LOCALAPPDATA%\Programs\Python、Program Files、C:\Python3*）
  *
- * 子进程以非 0 退出码结束时，读取 launcher.py 写入的 launcher_error.txt 弹窗，
+ * 子进程以非 0 退出码结束时，读取 launcher.py 写入的错误文件弹窗，
  * 避免隐藏控制台导致「点了没有任何反应」。
+ * 锁、日志与错误文件按 exe 所在路径哈希命名（DOC_EVAL_STATE_ID），
+ * 多个软件副本互不影响。
  */
 
 #ifndef UNICODE
@@ -30,10 +32,12 @@
 #include <string.h>
 
 #define PATH_CAP 32768
-#define ERROR_FILE_NAME L"launcher_error.txt"
-#define ERROR_SHOWN_FILE_NAME L"launcher_error_shown.txt"
+#define ERROR_STEM L"launcher_error"
+#define ERROR_SHOWN_STEM L"launcher_error_shown"
+#define LOG_STEM L"launcher"
 
 static wchar_t g_venv_launcher[PATH_CAP] = L"";
+static wchar_t g_state_id[16] = L"";
 
 static void show_error(const wchar_t *msg) {
     MessageBoxW(NULL, msg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
@@ -85,22 +89,45 @@ static int state_path(wchar_t *out, DWORD cap, const wchar_t *filename) {
     return written > 0 && (DWORD)written < cap;
 }
 
+/* 计算当前副本标识：对 exe 目录路径做 FNV-1a 哈希（小写 ASCII），输出 8 位十六进制 */
+static void init_state_id(const wchar_t *dir) {
+    DWORD h = 2166136261u;
+    for (const wchar_t *p = dir; *p; ++p) {
+        wchar_t c = *p;
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c + 32);
+        h ^= (DWORD)(c & 0xFFu);
+        h *= 16777619u;
+        h ^= (DWORD)((c >> 8) & 0xFFu);
+        h *= 16777619u;
+    }
+    _snwprintf(g_state_id, 16, L"%08x", (unsigned int)h);
+    g_state_id[15] = L'\0';
+}
+
+/* 诊断文件路径：%LOCALAPPDATA%\DocEvaluator\<stem>-<副本id><suffix> */
+static int state_file_path(wchar_t *out, DWORD cap, const wchar_t *stem, const wchar_t *suffix) {
+    wchar_t filename[128];
+    _snwprintf(filename, 128, L"%ls-%ls%ls", stem, g_state_id, suffix);
+    filename[127] = L'\0';
+    return state_path(out, cap, filename);
+}
+
 static void clear_state_files(void) {
     wchar_t path[PATH_CAP];
-    if (state_path(path, PATH_CAP, ERROR_FILE_NAME)) DeleteFileW(path);
-    if (state_path(path, PATH_CAP, ERROR_SHOWN_FILE_NAME)) DeleteFileW(path);
+    if (state_file_path(path, PATH_CAP, ERROR_STEM, L".txt")) DeleteFileW(path);
+    if (state_file_path(path, PATH_CAP, ERROR_SHOWN_STEM, L".txt")) DeleteFileW(path);
 }
 
 /* 子进程失败时显示具体错误；若 Python 已弹过窗则跳过 */
 static void show_child_error(DWORD code) {
     wchar_t marker[PATH_CAP];
-    if (state_path(marker, PATH_CAP, ERROR_SHOWN_FILE_NAME) && file_exists(marker)) {
+    if (state_file_path(marker, PATH_CAP, ERROR_SHOWN_STEM, L".txt") && file_exists(marker)) {
         return;
     }
     wchar_t err_path[PATH_CAP];
     static char buf[16384];
     size_t len = 0;
-    if (state_path(err_path, PATH_CAP, ERROR_FILE_NAME)) {
+    if (state_file_path(err_path, PATH_CAP, ERROR_STEM, L".txt")) {
         FILE *fp = _wfopen(err_path, L"rb");
         if (fp) {
             len = fread(buf, 1, sizeof(buf) - 1, fp);
@@ -123,8 +150,8 @@ static void show_child_error(DWORD code) {
         }
     }
     wchar_t log_path[PATH_CAP];
-    if (!state_path(log_path, PATH_CAP, L"launcher.log")) {
-        wcscpy(log_path, L"%LOCALAPPDATA%\\DocEvaluator\\launcher.log");
+    if (!state_file_path(log_path, PATH_CAP, LOG_STEM, L".log")) {
+        wcscpy(log_path, L"%LOCALAPPDATA%\\DocEvaluator\\launcher-*.log");
     }
     static wchar_t msg[PATH_CAP + 256];
     _snwprintf(
@@ -324,6 +351,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         show_error(L"无法确定程序所在目录。");
         return 1;
     }
+    init_state_id(dir);
 
     wchar_t script[PATH_CAP];
     if (wcslen(dir) + wcslen(L"\\launcher.py") + 1 >= PATH_CAP) {
@@ -365,7 +393,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     ZeroMemory(&pi, sizeof(pi));
     si.cb = sizeof(si);
 
-    /* 标记子进程为无控制台启动；若使用虚拟环境，用基准 Python + 激活变量绕过 venv 转发器 */
+    /* 标记子进程为无控制台启动与副本标识；若使用虚拟环境，用基准 Python + 激活变量绕过 venv 转发器 */
+    SetEnvironmentVariableW(L"DOC_EVAL_STATE_ID", g_state_id);
     SetEnvironmentVariableW(L"DOC_EVAL_WINDOWLESS", L"1");
     if (g_venv_launcher[0]) {
         SetEnvironmentVariableW(L"__PYVENV_LAUNCHER__", g_venv_launcher);

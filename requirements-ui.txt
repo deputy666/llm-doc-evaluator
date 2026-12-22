@@ -1,3 +1,4 @@
-# 桌面软件界面依赖（必须安装后才能运行 python -m ui.app / launcher.py / 文档评估系统.exe）
+# 桌面软件界面依赖（固定版本，与已验证的 .venv 一致）
 # 安装：pip install -r requirements-ui.txt
-PySide6-Essentials>=6.6
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1

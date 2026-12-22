@@ -7,16 +7,21 @@ launcher.py
     python launcher.py
 
 环境自适应（供其他电脑/用户直接运行）：
-    1. 当前 Python（含通过 __PYVENV_LAUNCHER__ 激活的虚拟环境）已装好依赖时直接启动；
+    1. 当前 Python（含通过 __PYVENV_LAUNCHER__ 激活的虚拟环境）已装好固定版本依赖时直接启动；
     2. 校验并复用项目内 .venv / .venv_auto：若 pyvenv.cfg 记录的基准 Python 失效，
        自动发现本机匹配版本 Python 并重写配置；
     3. 不依赖 venv 的 Scripts\\python.exe / pythonw.exe 转发器：统一用
        「基准 Python + __PYVENV_LAUNCHER__」激活虚拟环境，避免部分电脑上
        转发器静默失败导致双击没有反应；
-    4. 本机没有匹配版本时，使用本机 Python 3.10+（64 位）自动创建 .venv_auto 并安装依赖；
-    5. 本机没有可用 Python 时给出明确中文提示并写入日志。
+    4. 本机没有匹配版本时，使用本机 Python 3.10+（64 位）在临时目录中创建并安装
+       固定版本依赖（requirements*.txt 全部为 == 固定版本），校验通过后再原子切换到 .venv_auto，
+       不在正在使用的旧环境里直接写文件，避免文件占用/半成品环境问题；
+    5. 本机没有可用 Python 时给出明确中文提示并写入日志；
+    6. 锁、日志与错误文件按软件副本（项目路径哈希）分别存放，多个副本互不影响；
+       同一副本重复启动时由单实例锁提示等待。
 """
 
+import importlib.metadata
 import locale
 import os
 import re
@@ -34,15 +39,17 @@ REQUIRED_IMPORTS = ("PySide6", "docx", "pypdf", "fontTools")
 MIN_VERSION = (3, 10)
 PREFERRED_MIN_VERSION = (3, 10)
 PREFERRED_VENV_MINOR = (3, 13)
+REQUIREMENT_FILES = ("requirements.txt", "requirements-ui.txt")
 RELAUNCH_FLAG = "DOC_EVAL_RELAUNCHED"
 WINDOWLESS_FLAG = "DOC_EVAL_WINDOWLESS"
+STATE_ID_ENV = "DOC_EVAL_STATE_ID"
 VENV_LAUNCHER_ENV = "__PYVENV_LAUNCHER__"
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
-ERROR_FILE_NAME = "launcher_error.txt"
-ERROR_SHOWN_FILE_NAME = "launcher_error_shown.txt"
-LOG_FILE_NAME = "launcher.log"
-LOCK_FILE_NAME = "launcher.lock"
+ERROR_STEM = "launcher_error"
+ERROR_SHOWN_STEM = "launcher_error_shown"
+LOG_STEM = "launcher"
+LOCK_STEM = "launcher"
 INSTALL_ATTEMPTS = 4
 INSTALL_RETRY_DELAY = 2.0
 
@@ -66,11 +73,41 @@ def _state_dir():
     return Path.home() / ".doc_evaluator"
 
 
+def _copy_id():
+    """当前软件副本的短标识：与 launcher.c 相同的 FNV-1a（UTF-16LE、小写 ASCII）。
+
+    各副本使用各自的锁/日志/错误文件，避免多份拷贝互相阻塞或日志混在一起；
+    C 启动器已通过 DOC_EVAL_STATE_ID 传入同一值，直接运行 launcher.py 时本地计算。
+    """
+    value = os.environ.get(STATE_ID_ENV, "").strip()
+    if value and re.fullmatch(r"[0-9a-fA-F]{1,16}", value):
+        return value.lower()
+    try:
+        root = os.path.normcase(os.path.abspath(str(PROJECT_ROOT)))
+        raw = root.encode("utf-16-le")
+        h = 2166136261
+        for index in range(0, len(raw), 2):
+            code = raw[index] | (raw[index + 1] << 8)
+            if 0x41 <= code <= 0x5A:
+                code += 32
+            h ^= code & 0xFF
+            h = (h * 16777619) & 0xFFFFFFFF
+            h ^= (code >> 8) & 0xFF
+            h = (h * 16777619) & 0xFFFFFFFF
+        return "%08x" % h
+    except Exception:
+        return "default"
+
+
+def _state_file(stem, suffix):
+    return _state_dir() / ("%s-%s%s" % (stem, _copy_id(), suffix))
+
+
 def _log(message):
     try:
         folder = _state_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / LOG_FILE_NAME
+        path = _state_file(LOG_STEM, ".log")
         try:
             if path.stat().st_size > 200_000:
                 path.write_text("", encoding="utf-8")
@@ -83,11 +120,11 @@ def _log(message):
 
 
 def _error_file():
-    return _state_dir() / ERROR_FILE_NAME
+    return _state_file(ERROR_STEM, ".txt")
 
 
 def _error_shown_file():
-    return _state_dir() / ERROR_SHOWN_FILE_NAME
+    return _state_file(ERROR_SHOWN_STEM, ".txt")
 
 
 def _is_running_windowless():
@@ -166,6 +203,10 @@ def _run_capture(args, timeout=None, env=None):
         kwargs["env"] = env
     if _is_windows():
         kwargs["creationflags"] = CREATE_NO_WINDOW
+    try:
+        kwargs["cwd"] = str(PROJECT_ROOT)  # 保证校验时可导入项目内 ui/core 模块
+    except Exception:
+        pass
     return subprocess.run([str(a) for a in args], **kwargs)
 
 
@@ -204,7 +245,7 @@ def _acquire_instance_lock():
     try:
         folder = _state_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / LOCK_FILE_NAME
+        path = _state_file(LOCK_STEM, ".lock")
         handle = open(path, "a+b")
         try:
             handle.seek(0)
@@ -296,27 +337,72 @@ def _probe_python(exe):
     return info
 
 
+def _pinned_requirements():
+    """读取 requirements*.txt 中全部 == 锁定项：[(包名, 版本), ...]。"""
+    pins = []
+    for name in REQUIREMENT_FILES:
+        path = PROJECT_ROOT / name
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            match = re.match(r"^([A-Za-z0-9_.-]+)\s*==\s*([^\s;]+)", line)
+            if match:
+                pins.append((match.group(1), match.group(2)))
+    return pins
+
+
 def _current_has_deps():
+    """当前进程环境是否已具备全部固定版本依赖与运行组件。"""
     for name in REQUIRED_IMPORTS:
         try:
             __import__(name)
         except Exception:
             return False
+    for name, expected in _pinned_requirements():
+        try:
+            if importlib.metadata.version(name) != expected:
+                return False
+        except Exception:
+            return False
     return True
 
 
-def _interpreter_has_deps(exe, venv_dir=None):
-    """校验指定 Python（可选激活虚拟环境）能否导入全部运行依赖。"""
-    env = _venv_launch_env(venv_dir) if venv_dir else _clean_env()
+def _verify_environment(exe, venv_dir):
+    """校验虚拟环境：固定版本全部匹配 + 可导入运行组件与界面模块。"""
+    pins = _pinned_requirements()
+    code = (
+        "import importlib.metadata as md, sys\n"
+        "pins = %r\n"
+        "bad = []\n"
+        "for name, ver in pins:\n"
+        "    try:\n"
+        "        got = md.version(name)\n"
+        "    except Exception:\n"
+        "        bad.append(name + ' (缺失)')\n"
+        "        continue\n"
+        "    if got != ver:\n"
+        "        bad.append(name + ' 需要 ' + ver + ' 实际 ' + got)\n"
+        "if bad:\n"
+        "    print('; '.join(bad), file=sys.stderr)\n"
+        "    sys.exit(2)\n"
+        "import PySide6.QtWidgets, docx, pypdf, fontTools\n"
+        "import ui.app\n"
+    ) % (pins,)
+    env = _venv_launch_env(venv_dir)
     try:
-        proc = _run_capture(
-            [str(exe), "-c", "import PySide6, docx, pypdf, fontTools"],
-            timeout=45,
-            env=env,
-        )
-        return proc.returncode == 0
-    except Exception:
+        proc = _run_capture([str(exe), "-c", code], timeout=60, env=env)
+    except Exception as exc:
+        _log("环境校验异常（%s）：%s" % (venv_dir, exc))
         return False
+    if proc.returncode != 0:
+        _log("环境校验失败（%s）：%s" % (venv_dir, _tail(proc)))
+        return False
+    return True
 
 
 def _discover_python_paths():
@@ -532,7 +618,7 @@ def _venv_info(venv_dir):
 
 
 def _write_venv_cfg(venv_dir, base_exe, version_str):
-    """把 pyvenv.cfg 重写到本机实际存在的基准 Python，复用原有 site-packages。"""
+    """把 pyvenv.cfg 原子重写到本机实际存在的基准 Python，复用原有 site-packages。"""
     base_exe = os.path.abspath(str(base_exe))
     home = os.path.dirname(base_exe)
     content = "\n".join(
@@ -544,11 +630,14 @@ def _write_venv_cfg(venv_dir, base_exe, version_str):
             "command = " + base_exe + " -m venv " + os.path.abspath(str(venv_dir)),
         ]
     ) + "\n"
-    (Path(venv_dir) / "pyvenv.cfg").write_text(content, encoding="utf-8")
+    target = Path(venv_dir) / "pyvenv.cfg"
+    tmp = Path(venv_dir) / "pyvenv.cfg.tmp"
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(str(tmp), str(target))
 
 
 def _venv_has_deps(venv_dir, base_exe):
-    return _interpreter_has_deps(base_exe, venv_dir)
+    return _verify_environment(base_exe, venv_dir)
 
 
 def _is_lock_error(text):
@@ -614,10 +703,90 @@ def _install_requirements(venv_dir, base_exe):
     raise RuntimeError("依赖安装失败（需要联网）：" + last_detail)
 
 
+def _remove_tree(path):
+    try:
+        if Path(path).exists():
+            shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _build_staged_venv(base):
+    """在临时目录创建全新环境并安装固定版本依赖，校验通过后再切换到 .venv_auto。
+
+    - 不在正在使用的旧环境目录内直接 pip 安装，避免 WinError 32 文件占用；
+    - 安装/校验失败不会破坏旧的 .venv_auto；
+    - 切换到目标目录时先改名旧目录为备份，失败可还原；切换后再校验固定版本。
+    """
+    pid = os.getpid()
+    staging = AUTO_VENV_DIR.with_name("%s.building-%d" % (AUTO_VENV_DIR.name, pid))
+    backup = AUTO_VENV_DIR.with_name("%s.old-%d" % (AUTO_VENV_DIR.name, pid))
+    # 清理之前异常退出留下的临时构建/备份目录
+    try:
+        for stale in AUTO_VENV_DIR.parent.glob(AUTO_VENV_DIR.name + ".building-*"):
+            if stale != staging:
+                _remove_tree(stale)
+        for stale in AUTO_VENV_DIR.parent.glob(AUTO_VENV_DIR.name + ".old-*"):
+            if stale != backup:
+                _remove_tree(stale)
+    except Exception:
+        pass
+    _remove_tree(staging)
+    _remove_tree(backup)
+    try:
+        proc = _run_capture(
+            [base["exe"], "-m", "venv", str(staging)],
+            timeout=300,
+            env=_clean_env(),
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("创建虚拟环境失败：" + _tail(proc))
+        _install_requirements(staging, base["exe"])
+        if not _verify_environment(base["exe"], staging):
+            raise RuntimeError("依赖校验未通过：固定版本组件未能全部安装或导入")
+
+        moved_old = False
+        if AUTO_VENV_DIR.exists():
+            try:
+                os.replace(str(AUTO_VENV_DIR), str(backup))
+                moved_old = True
+            except OSError as exc:
+                raise RuntimeError(
+                    "旧运行环境 .venv_auto 正被占用，无法替换：%s。"
+                    "请关闭其他正在运行的文档评估系统或重启电脑后重试。" % exc
+                )
+        try:
+            os.replace(str(staging), str(AUTO_VENV_DIR))
+        except OSError as exc:
+            if moved_old and backup.exists():
+                try:
+                    os.replace(str(backup), str(AUTO_VENV_DIR))
+                except OSError:
+                    pass
+            raise RuntimeError("切换到新运行环境失败：%s。请关闭占用该目录的程序后重试。" % exc)
+        try:
+            _write_venv_cfg(AUTO_VENV_DIR, base["exe"], base["version_str"])
+        except OSError:
+            pass
+        if not _verify_environment(base["exe"], AUTO_VENV_DIR):
+            _remove_tree(AUTO_VENV_DIR)
+            if moved_old and backup.exists():
+                try:
+                    os.replace(str(backup), str(AUTO_VENV_DIR))
+                except OSError:
+                    pass
+            raise RuntimeError("新运行环境切换后校验失败")
+        _remove_tree(backup)
+        _log("已在临时目录准备并切换到 .venv_auto（基准 Python %s）" % base["exe"])
+        return base["exe"], AUTO_VENV_DIR
+    finally:
+        _remove_tree(staging)
+
+
 def _ensure_environment():
-    """返回 (基准 Python 路径, 虚拟环境目录或 None)；无法准备时抛异常。"""
+    """返回 (基准 Python 路径, 虚拟环境目录)；无法准备时抛异常。"""
     errors = []
-    # 1. 复用内置 .venv / 已生成的 .venv_auto：按版本匹配本机 Python 并修复基路径
+    # 1. 复用已有的 .venv / .venv_auto：按版本匹配本机 Python，修复 pyvenv.cfg 并校验固定版本依赖
     for venv_dir in (VENV_DIR, AUTO_VENV_DIR):
         if not venv_dir.is_dir():
             continue
@@ -639,25 +808,11 @@ def _ensure_environment():
             errors.append("写入 %s/pyvenv.cfg 失败：%s" % (venv_dir.name, exc))
             continue
         if _venv_has_deps(venv_dir, base["exe"]):
-            _log("复用 %s（基准 Python %s）" % (venv_dir.name, base["exe"]))
+            _log("复用 %s（基准 Python %s，固定版本校验通过）" % (venv_dir.name, base["exe"]))
             return base["exe"], venv_dir
-        # 版本匹配但依赖缺失/不完整：自动补装
-        _show_message(
-            "检测到本机 Python %s，正在自动完善软件运行依赖"
-            "（首次可能需要几分钟，请保持联网并耐心等待，期间请勿重复打开软件）…"
-            % base["version_str"],
-            error=False,
-        )
-        try:
-            _install_requirements(venv_dir, base["exe"])
-        except Exception as exc:
-            errors.append("%s 依赖安装失败：%s" % (venv_dir.name, exc))
-            continue
-        if _venv_has_deps(venv_dir, base["exe"]):
-            return base["exe"], venv_dir
-        errors.append("%s 安装依赖后仍无法导入运行组件" % venv_dir.name)
+        errors.append("%s 依赖缺失或版本与固定要求不一致" % venv_dir.name)
 
-    # 2. 没有可用内置包时，用本机任意兼容的 Python 新建独立运行环境
+    # 2. 没有可直接复用的完整环境时，用本机任意兼容 Python 在临时目录新建并校验后切换
     base = _find_python(None)
     if base is None:
         detail = "；".join(errors[-2:]) if errors else "未检测到 Python 3"
@@ -666,25 +821,15 @@ def _ensure_environment():
             "请先安装 Python 后重新运行软件。\n" + detail
         )
     _show_message(
-        "检测到本机 Python %s，正在自动创建运行环境并安装依赖"
+        "检测到本机 Python %s，正在准备运行环境并安装固定版本依赖"
         "（首次可能需要几分钟，请保持联网并耐心等待，期间请勿重复打开软件）…"
         % base["version_str"],
         error=False,
     )
     try:
-        proc = _run_capture(
-            [base["exe"], "-m", "venv", "--clear", str(AUTO_VENV_DIR)],
-            timeout=300,
-            env=_clean_env(),
-        )
-        if proc.returncode != 0:
-            raise RuntimeError("创建虚拟环境失败：" + _tail(proc))
-        _install_requirements(AUTO_VENV_DIR, base["exe"])
+        return _build_staged_venv(base)
     except Exception as exc:
         raise RuntimeError("自动准备运行环境失败：" + str(exc))
-    if not _venv_has_deps(AUTO_VENV_DIR, base["exe"]):
-        raise RuntimeError("自动准备运行环境失败：依赖校验未通过。")
-    return base["exe"], AUTO_VENV_DIR
 
 
 def _relaunch(base_exe, venv_dir):
