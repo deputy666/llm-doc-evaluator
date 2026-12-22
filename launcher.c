@@ -7,7 +7,7 @@
  *
  * 自动识别本机 Python 环境：
  *   1. 环境变量 DOC_EVAL_PYTHON 指定的有效解释器
- *   2. <exe 目录>\.venv 或 .venv_auto：读取 pyvenv.cfg 的 home，确认本机基准
+ *   2. <exe 目录>\.venv_auto：读取 pyvenv.cfg 的 home，确认本机基准
  *      python.exe 存在后直接启动基准 Python，并通过 __PYVENV_LAUNCHER__ 激活
  *      虚拟环境（不依赖可能静默失败的 venv 转发器）
  *   3. <exe 目录>\python\python.exe
@@ -306,8 +306,8 @@ static int find_python(wchar_t *out, DWORD cap) {
     }
 
     if (has_dir) {
-        const wchar_t *venvs[] = {L".venv", L".venv_auto"};
-        for (int i = 0; i < 2; i++) {
+        const wchar_t *venvs[] = {L".venv_auto"};
+        for (int i = 0; i < 1; i++) {
             wchar_t base[PATH_CAP];
             wchar_t launcher[PATH_CAP];
             if (find_venv_base(dir, venvs[i], base, PATH_CAP, launcher, PATH_CAP)) {

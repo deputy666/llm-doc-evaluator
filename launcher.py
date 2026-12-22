@@ -8,7 +8,7 @@ launcher.py
 
 环境自适应（供其他电脑/用户直接运行）：
     1. 当前 Python（含通过 __PYVENV_LAUNCHER__ 激活的虚拟环境）已装好固定版本依赖时直接启动；
-    2. 校验并复用项目内 .venv / .venv_auto：若 pyvenv.cfg 记录的基准 Python 失效，
+    2. 校验并复用项目内固定运行环境 .venv_auto：若 pyvenv.cfg 记录的基准 Python 失效，
        自动发现本机匹配版本 Python 并重写配置；
     3. 不依赖 venv 的 Scripts\\python.exe / pythonw.exe 转发器：统一用
        「基准 Python + __PYVENV_LAUNCHER__」激活虚拟环境，避免部分电脑上
@@ -33,7 +33,6 @@ import traceback
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-VENV_DIR = PROJECT_ROOT / ".venv"
 AUTO_VENV_DIR = PROJECT_ROOT / ".venv_auto"
 REQUIRED_IMPORTS = ("PySide6", "docx", "pypdf", "fontTools")
 MIN_VERSION = (3, 10)
@@ -728,31 +727,30 @@ def _prepare_auto_venv(base):
 def _ensure_environment():
     """返回 (基准 Python 路径, 虚拟环境目录)；无法准备时抛异常。"""
     errors = []
-    # 1. 复用已有的 .venv / .venv_auto：按版本匹配本机 Python，修复 pyvenv.cfg 并校验固定版本依赖
-    for venv_dir in (VENV_DIR, AUTO_VENV_DIR):
-        if not venv_dir.is_dir():
-            continue
+    # 1. 复用固定运行环境 .venv_auto：按版本匹配本机 Python，修复 pyvenv.cfg 并校验固定版本依赖
+    venv_dir = AUTO_VENV_DIR
+    if venv_dir.is_dir():
         info = _venv_info(venv_dir)
         if not info or not info["version"]:
             errors.append("%s 缺少有效 pyvenv.cfg" % venv_dir.name)
-            continue
-        required_minor = info["version"][:2]
-        base = _find_python(required_minor)
-        if base is None:
-            errors.append(
-                "未找到与 %s（需 Python %d.%d）匹配的本机 64 位 Python"
-                % (venv_dir.name, required_minor[0], required_minor[1])
-            )
-            continue
-        try:
-            _write_venv_cfg(venv_dir, base["exe"], base["version_str"])
-        except OSError as exc:
-            errors.append("写入 %s/pyvenv.cfg 失败：%s" % (venv_dir.name, exc))
-            continue
-        if _venv_has_deps(venv_dir, base["exe"]):
-            _log("复用 %s（基准 Python %s，固定版本校验通过）" % (venv_dir.name, base["exe"]))
-            return base["exe"], venv_dir
-        errors.append("%s 依赖缺失或版本与固定要求不一致" % venv_dir.name)
+        else:
+            required_minor = info["version"][:2]
+            base = _find_python(required_minor)
+            if base is None:
+                errors.append(
+                    "未找到与 %s（需 Python %d.%d）匹配的本机 64 位 Python"
+                    % (venv_dir.name, required_minor[0], required_minor[1])
+                )
+            else:
+                try:
+                    _write_venv_cfg(venv_dir, base["exe"], base["version_str"])
+                except OSError as exc:
+                    errors.append("写入 %s/pyvenv.cfg 失败：%s" % (venv_dir.name, exc))
+                else:
+                    if _venv_has_deps(venv_dir, base["exe"]):
+                        _log("复用 %s（基准 Python %s，固定版本校验通过）" % (venv_dir.name, base["exe"]))
+                        return base["exe"], venv_dir
+                    errors.append("%s 依赖缺失或版本与固定要求不一致" % venv_dir.name)
 
     # 2. 没有可直接复用的完整环境时，在固定目录 .venv_auto 重建并安装固定版本依赖
     base = _find_python(None)
