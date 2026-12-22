@@ -248,9 +248,9 @@ static int find_venv_base(
     return 1;
 }
 
-static int scan_python_root(const wchar_t *root, wchar_t *out, DWORD cap) {
+static int scan_python_children(const wchar_t *root, const wchar_t *suffix_pattern, wchar_t *out, DWORD cap) {
     wchar_t pattern[PATH_CAP];
-    if (!join_path(root, L"\\Python3*", pattern, PATH_CAP)) return 0;
+    if (!join_path(root, suffix_pattern, pattern, PATH_CAP)) return 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -280,7 +280,12 @@ static int find_common_python(wchar_t *out, DWORD cap) {
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATH_CAP);
     if (n > 0 && n < PATH_CAP) {
         wchar_t root[PATH_CAP];
-        if (join_path(local, L"\\Programs\\Python", root, PATH_CAP) && scan_python_root(root, out, cap)) {
+        if (join_path(local, L"\\Programs\\Python", root, PATH_CAP) &&
+            scan_python_children(root, L"\\Python3*", out, cap)) {
+            return 1;
+        }
+        if (join_path(local, L"\\uv\\python", root, PATH_CAP) &&
+            scan_python_children(root, L"\\*", out, cap)) {
             return 1;
         }
     }
@@ -288,9 +293,32 @@ static int find_common_python(wchar_t *out, DWORD cap) {
     for (int i = 0; i < (int)(sizeof(envs) / sizeof(envs[0])); i++) {
         wchar_t root[PATH_CAP];
         n = GetEnvironmentVariableW(envs[i], root, PATH_CAP);
-        if (n > 0 && n < PATH_CAP && scan_python_root(root, out, cap)) return 1;
+        if (n > 0 && n < PATH_CAP && scan_python_children(root, L"\\Python3*", out, cap)) return 1;
     }
-    if (scan_python_root(L"C:\\", out, cap)) return 1;
+    if (scan_python_children(L"C:\\", L"\\Python3*", out, cap)) return 1;
+
+    /* 用户级工具内置 Python（WorkBuddy / uv / conda 等，默认不在 PATH） */
+    wchar_t profile[PATH_CAP];
+    DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", profile, PATH_CAP);
+    if (pn > 0 && pn < PATH_CAP) {
+        wchar_t root[PATH_CAP];
+        if (join_path(profile, L"\\.workbuddy\\binaries\\python\\versions", root, PATH_CAP) &&
+            scan_python_children(root, L"\\*", out, cap)) {
+            return 1;
+        }
+        if (join_path(profile, L"\\.local\\share\\uv\\python", root, PATH_CAP) &&
+            scan_python_children(root, L"\\*", out, cap)) {
+            return 1;
+        }
+        const wchar_t *condas[] = {L"\\miniconda3\\python.exe", L"\\anaconda3\\python.exe"};
+        for (int i = 0; i < 2; i++) {
+            wchar_t cand[PATH_CAP];
+            if (join_path(profile, condas[i], cand, PATH_CAP) && file_exists(cand) && wcslen(cand) < cap) {
+                wcscpy(out, cand);
+                return 1;
+            }
+        }
+    }
     return 0;
 }
 

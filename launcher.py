@@ -453,6 +453,43 @@ def _discover_python_paths():
     except Exception:
         pass
 
+    # 常见用户级/工具级 Python 安装位置（uv、WorkBuddy 内置、conda 等）
+    def add_children(directory, pattern):
+        try:
+            for child in sorted(Path(directory).glob(pattern)):
+                add(child)
+        except Exception:
+            pass
+
+    home = Path.home()
+    # 环境变量中列出的额外工具路径（如 CODEBUDDY_SHELL_PREPEND_PATH / WORKBUDDY_EXTRA_PATHS）
+    for env_name in ("CODEBUDDY_SHELL_PREPEND_PATH", "WORKBUDDY_EXTRA_PATHS"):
+        for entry in (os.environ.get(env_name) or "").split(";"):
+            entry = entry.strip().strip('"')
+            if entry:
+                add(Path(entry) / "python.exe")
+                add(Path(entry) / "Scripts" / "python.exe")
+    # WorkBuddy 等工具随附的 Python（常见于用户目录，默认不在 PATH）
+    for root in (
+        home / ".workbuddy" / "binaries" / "python" / "versions",
+        home / ".local" / "share" / "uv" / "python",
+    ):
+        add_children(root, "*/python.exe")
+        add_children(root, "*/Scripts/python.exe")
+    local_app = os.environ.get("LOCALAPPDATA")
+    app_data = os.environ.get("APPDATA")
+    program_data = os.environ.get("ProgramData")
+    for base in (local_app, app_data):
+        if base:
+            add_children(Path(base) / "uv" / "python", "*/python.exe")
+    for base in (home, local_app, app_data, program_data):
+        if not base:
+            continue
+        for conda_dir in ("miniconda3", "anaconda3"):
+            add(Path(base) / conda_dir / "python.exe")
+    for child in home.glob("Python3*"):
+        add(child / "python.exe")
+
     for name in ("python", "pythonw"):
         try:
             add(shutil.which(name))

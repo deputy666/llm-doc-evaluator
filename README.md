@@ -62,7 +62,7 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 2. 项目内 `.venv_auto`：读取 `pyvenv.cfg` 的 `home`，确认基准 Python 在本机存在后才使用；
 3. 同目录 `python\python.exe` / `pythonw.exe`；
 4. PATH 中的 `python.exe` / `pythonw.exe` / `py.exe` / `pyw.exe`（跳过应用商店占位程序）；
-5. 本机常见安装目录（`%LOCALAPPDATA%\Programs\Python\Python3*`、`Program Files\Python3*` 等）。
+5. 本机常见安装目录与用户级工具 Python：`%LOCALAPPDATA%\Programs\Python\Python3*`、`Program Files\Python3*`、`C:\Python3*`、`%USERPROFILE%\Python3*`、`%USERPROFILE%\.workbuddy\binaries\python\versions\*`、uv（`%LOCALAPPDATA%\uv\python\*` / `%APPDATA%\uv\python\*` / `%USERPROFILE%\.local\share\uv\python\*`）、conda（miniconda3 / anaconda3），以及 `CODEBUDDY_SHELL_PREPEND_PATH` / `WORKBUDDY_EXTRA_PATHS` 环境变量列出的路径。
 
 `launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python（要求 64 位 Python 3.10+）；复用 `.venv_auto` 前校验 `requirements*.txt` 固定版本与 `ui.app` 导入，缺失/不一致时执行 `python -m venv --clear .venv_auto` 清空重建并安装固定版本依赖（`pip --no-input --retries 5 --timeout 60`，文件占用/网络错误最多重试 4 次），校验通过后直接使用；只保留 `.venv_auto` 一个本地环境目录，不生成备份、临时副本或其他额外版本。启动失败（依赖缺失、环境准备失败、界面导入异常）会弹窗显示原因并记录到 `%LOCALAPPDATA%\DocEvaluator\launcher-<副本id>.log`，不会静默失败。锁、日志与错误文件按软件副本（项目路径 FNV 哈希）分别命名为 `launcher-<id>.lock`、`launcher-<id>.log`、`launcher_error-<id>.txt`，同一副本重复启动会弹窗提示等待，不同副本互不影响。
 
