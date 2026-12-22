@@ -4,27 +4,21 @@ ui/app.py
 大模型生成文档评估系统 —— PySide6 桌面界面层（PRD F-008）。
 
 职责：
-    - 仅负责界面展示与交互（主窗口、页面、控件、样式、预览图导出）；
+    - 仅负责界面展示与交互（主窗口、页面、控件、样式）；
     - 业务功能统一放在 core/（大模型调用与评估、文档解析、上传落盘、本地加密存储、配置）；
     - 文本输入 / 上传文件（上传文件仅校验格式与大小，直接读取原文件，不复制保存）；
     - 主流模型通过下拉选择，接口地址自动匹配，只需填写对应 API Key；配置仅保存在本机；
     - 评估结果在软件内以评分环、维度卡片与改进建议展示。
 
 运行：
-    python -m ui.app
-    python launcher.py
-导出预览图：
-    python -m ui.app --preview [输出目录]
+    python -m ui.app（由 main.py 调用）
 """
 
 from __future__ import annotations
 
 import os
-import json
-import shutil
 import math
 import sys
-import tempfile
 import uuid
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
@@ -62,7 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import config
-from core import evaluate, parse_text_input, parse_upload, result_from_llm_response
+from core import evaluate, parse_text_input, parse_upload
 from core.model_store import ModelConfigError, ModelStore
 from core.uploads import format_size, validate_upload_file
 
@@ -2060,80 +2054,7 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     return app
 
 
-def export_previews(out_dir: str) -> list[str]:
-    """导出界面预览图（文本 / 上传 / 设置 / 评估结果），便于评审与回归对比。"""
-    app = create_app(sys.argv[:1])
-    os.makedirs(out_dir, exist_ok=True)
-    tmp_dir = tempfile.mkdtemp(prefix="doc_eval_preview_")
-    window = MainWindow(config_path=os.path.join(tmp_dir, "config.json"))
-    window.show()
-    for _ in range(6):
-        app.processEvents()
-
-    outputs: list[str] = []
-
-    def snap(widget: QWidget, filename: str) -> None:
-        for _ in range(4):
-            app.processEvents()
-        path = os.path.abspath(os.path.join(out_dir, filename))
-        widget.grab().save(path)
-        outputs.append(path)
-
-    try:
-        snap(window, "01_text_mode.png")
-
-        window.set_mode(1)
-        sample = os.path.join(PROJECT_ROOT, "sample", "样本文档_良好.txt")
-        if os.path.isfile(sample):
-            window.upload_page.set_file(sample)
-        snap(window, "02_upload_mode.png")
-
-        window.set_mode(0)
-        window.open_settings()
-        snap(window, "03_settings.png")
-
-        # 结果页预览用示例大模型 JSON 组装结果（不发起网络请求，无本地评分）
-        if os.path.isfile(sample):
-            with open(sample, "r", encoding="utf-8") as handle:
-                demo_text = handle.read()
-        else:
-            demo_text = (
-                "# 示例文档\n\n"
-                "## 一、引言\n这是一段用于界面预览的示例内容，不依赖外部示例文件。\n\n"
-                "## 二、结论\n综上，示例文档结构完整，可用于展示评估结果页面。"
-            )
-        demo_doc = parse_text_input(demo_text)
-        demo_content = json.dumps(
-            {
-                "dimensions": [
-                    {"key": d["key"], "score": 8.6, "comment": "示例大模型评语：论述较完整，结构较清晰。"}
-                    for d in config.DIMENSIONS
-                ]
-            },
-            ensure_ascii=False,
-        )
-        window._pending_model_label = "示例模型"
-        window._on_eval_succeeded(result_from_llm_response(demo_doc, demo_content))
-        snap(window, "04_result.png")
-
-        window.show_workspace()
-    finally:
-        window.close()
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-    return outputs
-
-
 def main() -> int:
-    args = sys.argv[1:]
-    if "--preview" in args:
-        idx = args.index("--preview")
-        out_dir = args[idx + 1] if idx + 1 < len(args) and not args[idx + 1].startswith("-") else os.path.join(
-            PROJECT_ROOT, "docs", "ui_preview"
-        )
-        for path in export_previews(out_dir):
-            print(path)
-        return 0
-
     app = create_app()
     window = MainWindow()
     window.show()
