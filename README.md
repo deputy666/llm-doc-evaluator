@@ -53,7 +53,7 @@ python -m ui.app --preview            # 导出预览图到 docs/ui_preview/
 gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 ```
 
-启动器为 GUI 子系统（无黑框控制台），优先以 `pythonw.exe` 与 `CREATE_NO_WINDOW` 启动界面；启动失败才弹窗提示。查找 Python 的顺序：
+启动器为 GUI 子系统（无黑框控制台）；虚拟环境与子进程优先使用 `python.exe` 配合 `CREATE_NO_WINDOW`（兼容缺少 `pythonw.exe` 的 Python 3.12 等环境，同样不弹出控制台），启动失败才弹窗提示。查找 Python 的顺序：
 
 1. 环境变量 `DOC_EVAL_PYTHON` 指定的有效解释器；
 2. 项目内 `.venv` / `.venv_auto`：先校验 `pyvenv.cfg` 的 `home` 在本机确实存在才使用（跨电脑复制后旧路径失效会自动跳过）；

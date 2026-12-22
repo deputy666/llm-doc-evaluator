@@ -41,6 +41,8 @@ def _is_running_windowless():
     """判断当前是否由 GUI exe 以无控制台方式拉起。"""
     if os.environ.get("DOC_EVAL_CONSOLE") == "1":
         return False
+    if os.environ.get("DOC_EVAL_WINDOWLESS") == "1":
+        return True
     if Path(sys.executable).name.lower().startswith("pythonw"):
         return True
     return sys.stdout is None
@@ -342,9 +344,15 @@ def _venv_info(venv_dir):
     }
 
 
-def _venv_python(venv_dir, windowless):
+def _venv_python(venv_dir, windowless=True):
+    """优先返回虚拟环境的 python.exe。
+
+    部分本机 Python（如部分精简/商店安装）不带 pythonw.exe 或 pythonw 虚拟转发器
+    无法创建进程；python.exe 配合 CREATE_NO_WINDOW 同样不会弹出控制台窗口，
+    且前一步依赖探测已确认它能正常导入运行组件。
+    """
     scripts = Path(venv_dir) / "Scripts"
-    names = ("pythonw.exe", "python.exe") if windowless else ("python.exe", "pythonw.exe")
+    names = ("python.exe", "pythonw.exe") if windowless else ("python.exe", "pythonw.exe")
     for name in names:
         candidate = scripts / name
         if candidate.is_file():
@@ -475,6 +483,7 @@ def _relaunch(python_exe):
     env[RELAUNCH_FLAG] = "1"
     kwargs = {"env": env}
     if _is_windows() and _is_running_windowless():
+        # python.exe 在无控制台的 GUI 父进程中用 CREATE_NO_WINDOW 启动，不显示黑框
         kwargs["creationflags"] = CREATE_NO_WINDOW
     try:
         proc = subprocess.run(cmd, **kwargs)

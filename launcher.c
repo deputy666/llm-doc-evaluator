@@ -185,7 +185,9 @@ static int find_python(wchar_t *out, DWORD cap) {
             if (!join_path(dir, L"\\", base, PATH_CAP)) continue;
             if (wcslen(base) + wcslen(venvs[i]) + 1 >= PATH_CAP) continue;
             wcscat(base, venvs[i]);
-            const wchar_t *scripts[] = {L"\\Scripts\\pythonw.exe", L"\\Scripts\\python.exe"};
+            /* 优先 python.exe：部分本机 Python 缺 pythonw.exe 时其 venv 的 pythonw 转发器
+             * 会报「Unable to create process」；python.exe 配合 CREATE_NO_WINDOW 同样无黑框。 */
+            const wchar_t *scripts[] = {L"\\Scripts\\python.exe", L"\\Scripts\\pythonw.exe"};
             for (int j = 0; j < 2; j++) {
                 wchar_t cand[PATH_CAP];
                 if (join_path(base, scripts[j], cand, PATH_CAP) && file_exists(cand)) {
@@ -197,7 +199,7 @@ static int find_python(wchar_t *out, DWORD cap) {
             }
         }
 
-        const wchar_t *bundled[] = {L"\\python\\pythonw.exe", L"\\python\\python.exe"};
+        const wchar_t *bundled[] = {L"\\python\\python.exe", L"\\python\\pythonw.exe"};
         for (int i = 0; i < 2; i++) {
             wchar_t cand[PATH_CAP];
             if (join_path(dir, bundled[i], cand, PATH_CAP) && file_exists(cand) && wcslen(cand) < cap) {
@@ -267,6 +269,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     ZeroMemory(&si, sizeof(si));
     ZeroMemory(&pi, sizeof(pi));
     si.cb = sizeof(si);
+
+    /* 标记子进程为无控制台启动，供 launcher.py 选择隐藏/转发方式 */
+    SetEnvironmentVariableW(L"DOC_EVAL_WINDOWLESS", L"1");
 
     if (!CreateProcessW(python, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
         wchar_t msg[512];
