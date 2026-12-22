@@ -1,17 +1,13 @@
 /*
  * launcher.c
- * 轻量原生启动器：不内嵌源码与依赖，只调用同目录下的 launcher.py。
+ * 便携版原生启动器：只调用同目录 python\pythonw.exe 运行 main.py。
+ * 运行时与依赖随软件分发，不探测系统 Python、不联网、不创建虚拟环境。
  *
- * 编译（MinGW-w64，GUI 子系统，双击不弹出控制台窗口）：
- *   gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
+ * 编译（MinGW-w64，GUI 子系统，双击不弹控制台）：
+ *   gcc -Os -s -municode -mwindows -Wall -Wextra -o "文档评估系统.exe" launcher.c -luser32
  *
- * 自动识别本机 Python 环境（优先 pythonw.exe，且子进程使用 CREATE_NO_WINDOW）：
- *   1. 环境变量 DOC_EVAL_PYTHON 指定的有效解释器
- *   2. <exe 目录>\.venv 或 .venv_auto\Scripts\pythonw.exe / python.exe
- *      （仅当 pyvenv.cfg 中 home 指向的本机基准 Python 确实存在时才使用）
- *   3. <exe 目录>\python\pythonw.exe / python.exe
- *   4. PATH 中的 pythonw.exe / python.exe / pyw.exe / py.exe（跳过应用商店占位程序）
- *   5. 本机常见安装目录（%LOCALAPPDATA%\Programs\Python、Program Files、C:\Python3*）
+ * 子进程非 0 退出时，读取 main.py 写入的错误文件弹窗，避免「点了没有反应」。
+ * 错误文件按 exe 目录哈希命名（DOC_EVAL_STATE_ID），多个软件副本互不影响。
  */
 
 #ifndef UNICODE
@@ -26,9 +22,12 @@
 #include <string.h>
 
 #define PATH_CAP 32768
+#define ERROR_STEM L"launcher_error"
+
+static wchar_t g_state_id[16] = L"";
 
 static void show_error(const wchar_t *msg) {
-    MessageBoxW(NULL, msg, L"大模型生成文档评估系统", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, msg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
 }
 
 static int file_exists(const wchar_t *path) {
@@ -50,173 +49,78 @@ static int join_path(const wchar_t *dir, const wchar_t *suffix, wchar_t *out, DW
     return n > 0 && (DWORD)n < cap;
 }
 
-static int contains_ci(const wchar_t *text, const wchar_t *needle) {
-    size_t n = wcslen(needle);
-    if (n == 0) return 1;
-    for (const wchar_t *p = text; *p; ++p) {
-        if (_wcsnicmp(p, needle, n) == 0) return 1;
-    }
-    return 0;
-}
-
-/*
- * 校验项目内虚拟环境是否能在本机使用：读取 <root>\<venv>\pyvenv.cfg，
- * 解析 home = ...，并确认该目录下存在 pythonw.exe 或 python.exe。
- * 复制到其他电脑/用户后 home 仍是原作者路径时返回 0，跳过该 .venv。
- */
-static int venv_base_ok(const wchar_t *root, const wchar_t *venv_name) {
-    wchar_t cfg_path[PATH_CAP];
-    if (!join_path(root, L"\\", cfg_path, PATH_CAP)) return 0;
-    size_t len = wcslen(cfg_path);
-    if (len + wcslen(venv_name) + wcslen(L"\\pyvenv.cfg") + 1 >= PATH_CAP) return 0;
-    wcscat(cfg_path, venv_name);
-    wcscat(cfg_path, L"\\pyvenv.cfg");
-
-    FILE *fp = _wfopen(cfg_path, L"rb");
-    if (!fp) return 0;
-    char buf[8192];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
-    fclose(fp);
-    buf[n] = '\0';
-
-    char *p = buf;
-    if (n >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
-        p += 3;
-    }
-    wchar_t home[PATH_CAP];
-    home[0] = L'\0';
-    while (*p) {
-        char *line = p;
-        char *end = strchr(p, '\n');
-        if (end) {
-            *end = '\0';
-            p = end + 1;
-        } else {
-            p = line + strlen(line);
-        }
-        size_t l = strlen(line);
-        while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t')) {
-            line[--l] = '\0';
-        }
-        char *s = line;
-        while (*s == ' ' || *s == '\t') ++s;
-        if (_strnicmp(s, "home", 4) != 0) continue;
-        char *eq = strchr(s, '=');
-        if (!eq) continue;
-        char *val = eq + 1;
-        while (*val == ' ' || *val == '\t') ++val;
-        size_t vlen = strlen(val);
-        while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) val[--vlen] = '\0';
-        if (vlen > 0) {
-            MultiByteToWideChar(CP_UTF8, 0, val, -1, home, PATH_CAP);
-            home[PATH_CAP - 1] = L'\0';
-        }
-        break;
-    }
-    if (!home[0]) return 0;
-
-    wchar_t candidate[PATH_CAP];
-    if (join_path(home, L"\\pythonw.exe", candidate, PATH_CAP) && file_exists(candidate)) return 1;
-    if (join_path(home, L"\\python.exe", candidate, PATH_CAP) && file_exists(candidate)) return 1;
-    return 0;
-}
-
-static int scan_python_root(const wchar_t *root, wchar_t *out, DWORD cap) {
-    wchar_t pattern[PATH_CAP];
-    if (!join_path(root, L"\\Python3*", pattern, PATH_CAP)) return 0;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    int found = 0;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        wchar_t dir[PATH_CAP];
-        if (!join_path(root, L"\\", dir, PATH_CAP)) continue;
-        if (wcslen(dir) + wcslen(fd.cFileName) + 1 >= PATH_CAP) continue;
-        wcscat(dir, fd.cFileName);
-        wchar_t cand[PATH_CAP];
-        if (join_path(dir, L"\\pythonw.exe", cand, PATH_CAP) && file_exists(cand)) {
-            if (join_path(dir, L"\\pythonw.exe", out, cap)) found = 1;
-            break;
-        }
-        if (join_path(dir, L"\\python.exe", cand, PATH_CAP) && file_exists(cand)) {
-            if (join_path(dir, L"\\python.exe", out, cap)) found = 1;
-            break;
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return found;
-}
-
-static int find_common_python(wchar_t *out, DWORD cap) {
-    wchar_t local[PATH_CAP];
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATH_CAP);
-    if (n > 0 && n < PATH_CAP) {
-        wchar_t root[PATH_CAP];
-        if (join_path(local, L"\\Programs\\Python", root, PATH_CAP) && scan_python_root(root, out, cap)) {
-            return 1;
-        }
-    }
-    const wchar_t *envs[] = {L"ProgramFiles", L"ProgramFiles(x86)"};
-    for (int i = 0; i < (int)(sizeof(envs) / sizeof(envs[0])); i++) {
-        wchar_t root[PATH_CAP];
-        n = GetEnvironmentVariableW(envs[i], root, PATH_CAP);
-        if (n > 0 && n < PATH_CAP && scan_python_root(root, out, cap)) return 1;
-    }
-    if (scan_python_root(L"C:\\", out, cap)) return 1;
-    return 0;
-}
-
-static int find_python(wchar_t *out, DWORD cap) {
+/* 诊断文件目录：%LOCALAPPDATA%\DocEvaluator（可用 DOC_EVAL_CONFIG_DIR 覆盖） */
+static int state_path(wchar_t *out, DWORD cap, const wchar_t *filename) {
     wchar_t dir[PATH_CAP];
-    int has_dir = exe_dir(dir, PATH_CAP);
-
-    const wchar_t *env = _wgetenv(L"DOC_EVAL_PYTHON");
-    if (env && env[0] && file_exists(env) && wcslen(env) < cap) {
-        wcscpy(out, env);
-        return 1;
+    DWORD n = GetEnvironmentVariableW(L"DOC_EVAL_CONFIG_DIR", dir, PATH_CAP);
+    if (!(n > 0 && n < PATH_CAP)) {
+        n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, PATH_CAP);
+        if (!(n > 0 && n < PATH_CAP)) {
+            n = GetEnvironmentVariableW(L"APPDATA", dir, PATH_CAP);
+        }
+        if (!(n > 0 && n < PATH_CAP)) return 0;
+        if (wcslen(dir) + wcslen(L"\\DocEvaluator") + 1 >= PATH_CAP) return 0;
+        wcscat(dir, L"\\DocEvaluator");
     }
+    if (wcslen(dir) + wcslen(filename) + 2 >= PATH_CAP) return 0;
+    int written = _snwprintf(out, cap, L"%ls\\%ls", dir, filename);
+    return written > 0 && (DWORD)written < cap;
+}
 
-    if (has_dir) {
-        const wchar_t *venvs[] = {L".venv", L".venv_auto"};
-        for (int i = 0; i < 2; i++) {
-            if (!venv_base_ok(dir, venvs[i])) continue;
-            wchar_t base[PATH_CAP];
-            if (!join_path(dir, L"\\", base, PATH_CAP)) continue;
-            if (wcslen(base) + wcslen(venvs[i]) + 1 >= PATH_CAP) continue;
-            wcscat(base, venvs[i]);
-            const wchar_t *scripts[] = {L"\\Scripts\\pythonw.exe", L"\\Scripts\\python.exe"};
-            for (int j = 0; j < 2; j++) {
-                wchar_t cand[PATH_CAP];
-                if (join_path(base, scripts[j], cand, PATH_CAP) && file_exists(cand)) {
-                    if (wcslen(cand) < cap) {
-                        wcscpy(out, cand);
-                        return 1;
-                    }
-                }
+/* 当前副本标识：exe 目录路径的 FNV-1a 哈希（小写 ASCII），8 位十六进制 */
+static void init_state_id(const wchar_t *dir) {
+    DWORD h = 2166136261u;
+    for (const wchar_t *p = dir; *p; ++p) {
+        wchar_t c = *p;
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c + 32);
+        h ^= (DWORD)(c & 0xFFu);
+        h *= 16777619u;
+        h ^= (DWORD)((c >> 8) & 0xFFu);
+        h *= 16777619u;
+    }
+    _snwprintf(g_state_id, 16, L"%08x", (unsigned int)h);
+    g_state_id[15] = L'\0';
+}
+
+static int error_file_path(wchar_t *out, DWORD cap) {
+    wchar_t filename[128];
+    _snwprintf(filename, 128, L"%ls-%ls.txt", ERROR_STEM, g_state_id);
+    filename[127] = L'\0';
+    return state_path(out, cap, filename);
+}
+
+static void show_child_error(DWORD code) {
+    wchar_t err_path[PATH_CAP];
+    static char buf[16384];
+    size_t len = 0;
+    if (error_file_path(err_path, PATH_CAP)) {
+        FILE *fp = _wfopen(err_path, L"rb");
+        if (fp) {
+            len = fread(buf, 1, sizeof(buf) - 1, fp);
+            fclose(fp);
+        }
+    }
+    if (len > 0) {
+        buf[len] = '\0';
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                           buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
+            buf[--len] = '\0';
+        }
+        if (len > 0) {
+            static wchar_t wmsg[16384];
+            if (MultiByteToWideChar(CP_UTF8, 0, buf, -1, wmsg, 16384) > 0) {
+                MessageBoxW(NULL, wmsg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
+                return;
             }
         }
-
-        const wchar_t *bundled[] = {L"\\python\\pythonw.exe", L"\\python\\python.exe"};
-        for (int i = 0; i < 2; i++) {
-            wchar_t cand[PATH_CAP];
-            if (join_path(dir, bundled[i], cand, PATH_CAP) && file_exists(cand) && wcslen(cand) < cap) {
-                wcscpy(out, cand);
-                return 1;
-            }
-        }
     }
-
-    const wchar_t *from_path[] = {L"pythonw.exe", L"python.exe", L"pyw.exe", L"py.exe"};
-    for (int i = 0; i < (int)(sizeof(from_path) / sizeof(from_path[0])); i++) {
-        DWORD n = SearchPathW(NULL, from_path[i], NULL, cap, out, NULL);
-        if (n > 0 && n < cap && !contains_ci(out, L"\\WindowsApps\\") && file_exists(out)) {
-            return 1;
-        }
+    wchar_t msg[PATH_CAP + 256];
+    if (!error_file_path(err_path, PATH_CAP)) {
+        wcscpy(err_path, L"%LOCALAPPDATA%\\DocEvaluator\\launcher_error-*.txt");
     }
-
-    if (find_common_python(out, cap)) return 1;
-    return 0;
+    _snwprintf(msg, PATH_CAP + 256,
+               L"程序启动失败（退出码 %lu）。\n错误详情文件：%ls", code, err_path);
+    MessageBoxW(NULL, msg, L"文档评估系统 · 启动失败", MB_OK | MB_ICONERROR);
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
@@ -224,39 +128,32 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     (void)hPrevInstance;
     (void)lpCmdLine;
     (void)nCmdShow;
+
     wchar_t dir[PATH_CAP];
     if (!exe_dir(dir, PATH_CAP)) {
         show_error(L"无法确定程序所在目录。");
         return 1;
     }
+    init_state_id(dir);
 
-    wchar_t script[PATH_CAP];
-    if (wcslen(dir) + wcslen(L"\\launcher.py") + 1 >= PATH_CAP) {
+    wchar_t python[PATH_CAP], script[PATH_CAP];
+    if (!join_path(dir, L"\\python\\pythonw.exe", python, PATH_CAP) ||
+        !join_path(dir, L"\\main.py", script, PATH_CAP)) {
         show_error(L"程序路径过长。");
         return 1;
     }
-    wcscpy(script, dir);
-    wcscat(script, L"\\launcher.py");
-    if (!file_exists(script)) {
-        show_error(L"未找到 launcher.py，请将本程序放在项目文件夹内再运行。");
+    if (!file_exists(python) || !file_exists(script)) {
+        show_error(
+            L"软件文件不完整：缺少 python\\pythonw.exe 或 main.py。\n"
+            L"请重新解压完整软件包后再运行。");
         return 1;
     }
 
-    wchar_t python[PATH_CAP];
-    if (!find_python(python, PATH_CAP) || !file_exists(python)) {
-        show_error(
-            L"未检测到可用的本机 Python 3 运行环境。\n"
-            L"请先安装 64 位 Python 3.9 及以上版本（推荐 Python 3.13），再重新运行软件。\n"
-            L"launcher.py 会自动识别本机 Python 并准备所需依赖。");
-        return 1;
-    }
+    wchar_t err_path[PATH_CAP];
+    if (error_file_path(err_path, PATH_CAP)) DeleteFileW(err_path);
 
     wchar_t cmd[PATH_CAP * 2];
-    const wchar_t *base = wcsrchr(python, L'\\');
-    int is_py_launcher = base && (_wcsicmp(base + 1, L"py.exe") == 0 || _wcsicmp(base + 1, L"pyw.exe") == 0);
-    int len = is_py_launcher
-        ? _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" -3 \"%ls\"", python, script)
-        : _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" \"%ls\"", python, script);
+    int len = _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" \"%ls\"", python, script);
     if (len <= 0 || len >= PATH_CAP * 2) {
         show_error(L"启动命令过长。");
         return 1;
@@ -267,10 +164,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     ZeroMemory(&si, sizeof(si));
     ZeroMemory(&pi, sizeof(pi));
     si.cb = sizeof(si);
+    SetEnvironmentVariableW(L"DOC_EVAL_STATE_ID", g_state_id);
 
     if (!CreateProcessW(python, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
         wchar_t msg[512];
-        _snwprintf(msg, 512, L"启动失败（错误码 %lu），请确认 Python 环境可用。", GetLastError());
+        _snwprintf(msg, 512, L"启动失败（错误码 %lu），请确认软件目录完整且未被安全软件拦截。",
+                   GetLastError());
         show_error(msg);
         return 1;
     }
@@ -280,5 +179,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    if (code != 0) show_child_error(code);
     return (int)code;
 }

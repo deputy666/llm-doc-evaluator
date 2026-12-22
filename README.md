@@ -16,7 +16,7 @@
 | 六维度评分 | 内容完整性、逻辑结构、语言表达、事实准确性、原创性与深度、格式规范 |
 | 结果展示 | 总分圆环、等级与总评、六维度得分/权重/评语/证据指标、优势与待改进维度、改进建议；附长文覆盖/截断提示与提示词缓存命中统计 |
 | API 隐私保护 | 配置仅保存在本机 `%APPDATA%\DocEvaluator\config.json`；API Key 经 Windows DPAPI 加密存储，界面只显示掩码、不写日志 |
-| 轻量启动器 | `文档评估系统.exe` 约 20KB，调用同目录 `launcher.py` 直接启动桌面软件；**自动识别运行电脑的本机 Python 环境**（自动修复跨电脑复制后 `.venv` 失效的路径，必要时自动准备依赖环境） |
+| 便携版启动器 | `文档评估系统.exe` 约 19KB，直接调用同目录 `python\pythonw.exe main.py`；自带精简 Python 3.13 运行时与固定版本依赖，**不需要本机 Python、不需要联网、不创建 `.venv`**，解压到任意目录双击即用；GUI 子系统无黑框，失败弹窗显示原因 |
 
 ---
 
@@ -24,44 +24,28 @@
 
 ### 桌面版（推荐）
 
-1. **直接给其他电脑/用户使用**：把整个 `llm_doc_evaluator` 文件夹拷给对方后双击 `文档评估系统.exe` 即可，无需手动改路径。启动器会自动识别对方电脑的 Python 环境：
-   - 若对方装有 **64 位 Python 3.13**：自动重写 `.venv\pyvenv.cfg` 指向本机 Python，直接复用随软件附带的内置依赖包，无需联网；
-   - 若只有其他 Python 3.9+（64 位）：自动用本机 Python 创建 `.venv_auto` 并按 `requirements*.txt` 安装依赖（首次需联网，可能等待几分钟）；
-   - 若电脑完全没有 Python：会弹窗提示安装 64 位 Python（推荐 3.13）后重试。
-2. 也可手动安装依赖（开发者 / 已装 Python 环境）：
+1. **给其他电脑/用户使用**：把整个 `llm_doc_evaluator` 文件夹（或压缩包解压后的文件夹）拷给对方，双击 `文档评估系统.exe` 即可。要求仅 Windows 10/11 64 位；**无需安装 Python、无需联网、无需首次安装依赖**，可放在任意路径，不会有指向制作者电脑的绝对路径。
+2. 软件目录随附 `python\`：精简 Python 3.13 运行时 + 固定版本依赖（约 106MB），不生成 `.venv` / `.venv_auto` 或任何临时环境副本；`requirements*.txt` 仅作以后升级重打包用，运行时不会读取。
+3. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
+4. 输入文本或上传文件，点击「开始评估」，等待结果页展示（仅评估调用需要联网）。
+
+如需从源码调试或以后升级重打包依赖（运行时自带环境不含 pip，升级需另用本机 Python 安装后覆盖 `python\Lib\site-packages`）：
 
 ```bash
 cd llm_doc_evaluator
-pip install -r requirements.txt -r requirements-ui.txt
+python\python.exe main.py                     # 用自带运行时直接启动界面
+python -m pip install -r requirements.txt -r requirements-ui.txt   # 仅重打包时，用本机 Python
 ```
 
-3. 双击 `文档评估系统.exe`（与 `launcher.py`、`ui/`、`core/` 等保持在同一目录）。
-4. 首次使用：点击左下角齿轮 → 在「接入模型 API」中下拉选择模型（接口地址自动匹配）→ 只填写该服务商的 **API Key**（唯一带 `YOUR_API_KEY` 提示的输入框）→ 点击「接入 API」→「返回评估」。
-5. 输入文本或上传文件，点击「开始评估」，等待结果页展示。
-
-也可直接运行：
-
-```bash
-python -m ui.app                      # 启动桌面界面（等价于 python launcher.py）
-python launcher.py
-python -m ui.app --preview            # 导出预览图到 docs/ui_preview/
-```
+> 依赖版本全部固定（`==`）：`fonttools==4.69.1`、`lxml==6.2.1`、`pypdf==7.4.2`、`python-docx==1.2.0`、`typing_extensions==4.16.0`、`PySide6-Essentials==6.12.1`、`shiboken6==6.12.1`。
 
 如需重新编译启动器（MinGW-w64）：
 
 ```bash
-gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
+gcc -Os -s -municode -mwindows -Wall -Wextra -o 文档评估系统.exe launcher.c -luser32
 ```
 
-启动器为 GUI 子系统（无黑框控制台），优先以 `pythonw.exe` 与 `CREATE_NO_WINDOW` 启动界面；启动失败才弹窗提示。查找 Python 的顺序：
-
-1. 环境变量 `DOC_EVAL_PYTHON` 指定的有效解释器；
-2. 项目内 `.venv` / `.venv_auto`：先校验 `pyvenv.cfg` 的 `home` 在本机确实存在才使用（跨电脑复制后旧路径失效会自动跳过）；
-3. 同目录 `python\pythonw.exe` / `python.exe`；
-4. PATH 中的 `pythonw.exe` / `python.exe` / `pyw.exe` / `py.exe`（跳过应用商店占位程序）；
-5. 本机常见安装目录（`%LOCALAPPDATA%\Programs\Python\Python3*`、`Program Files\Python3*` 等）。
-
-`launcher.py` 负责进一步自适配：自动发现当前、PATH、py 启动器、注册表和常见目录中的本机 Python，按 `.venv` 所需版本匹配后重写 `pyvenv.cfg` 复用内置 `site-packages`；若版本不匹配则用本机 Python 新建 `.venv_auto` 并安装依赖；均不可用时明确提示安装 64 位 Python。
+启动链：`文档评估系统.exe`（约 19KB，GUI 子系统）→ `python\pythonw.exe main.py` → `ui.app.main()`。子进程用 `CREATE_NO_WINDOW` 隐藏控制台；启动器不探测系统 Python、不读 PATH、不读 `DOC_EVAL_PYTHON`、不设置 `__PYVENV_LAUNCHER__`，只检查同目录 `python\pythonw.exe` 与 `main.py` 是否存在。启动失败时 `main.py` 把原因写入 `%LOCALAPPDATA%\DocEvaluator\launcher_error-<副本id>.txt`（UTF-8，可用 `DOC_EVAL_CONFIG_DIR` 覆盖目录）并弹窗，启动器也会读取该文件弹窗，避免「点了没有反应」；副本 id 为 exe 目录路径的 FNV-1a 哈希，多个副本互不影响。
 
 ### 模型与 API 配置（主流模型预设，自动匹配地址）
 
@@ -114,7 +98,7 @@ gcc -Os -s -municode -mwindows -o 文档评估系统.exe launcher.c -luser32
 llm_doc_evaluator/
 ├── ui/                                 # 【界面层】全部 UI 代码
 │   ├── __init__.py
-│   └── app.py                          # PySide6 主窗口、页面、控件、样式、预览导出
+│   └── app.py                          # PySide6 主窗口、页面、控件、样式
 ├── core/                               # 【功能层】大模型调用与其他功能
 │   ├── __init__.py
 │   ├── evaluator.py                    # 大模型调用与评分：静态提示词/前缀缓存、长文分段与汇总、缓存用量统计
@@ -122,13 +106,15 @@ llm_doc_evaluator/
 │   ├── uploads.py                      # 上传文件校验（格式与大小，不复制落盘）
 │   ├── model_store.py                  # 本地模型配置存储（DPAPI 加密 API Key、原子写入）
 │   ├── config.py                       # 评估维度、权重、上传限制、长文分段预算、14 项主流模型预设 MODEL_PRESETS
-│   ├── models.py                       # 数据结构（dataclass）
-│   └── report.py                       # 独立 HTML 报告与雷达图渲染（保留能力）
-├── launcher.py                         # 启动入口：自动识别本机 Python、修复/准备环境并启动 ui.app
-├── launcher.c                          # 轻量 exe 启动器源码（自动探测本机 Python 后调用 launcher.py）
-├── 文档评估系统.exe                     # 编译产物（约 20KB）
-├── requirements.txt                    # 核心依赖（python-docx、pypdf、fonttools）
-├── requirements-ui.txt                 # 界面依赖（PySide6-Essentials）
+│   └── models.py                       # 数据结构（dataclass）
+├── python/                             # 【自带精简运行时】约 106MB，可整体搬迁，无绝对路径配置
+│   ├── python.exe / pythonw.exe / python313.dll / DLLs/   # Python 3.13 解释器与扩展模块
+│   └── Lib/                            # 精简标准库 + site-packages（固定版本依赖，无 pip）
+├── main.py                             # 便携版入口：把根目录加入 sys.path 后调用 ui.app.main()，异常写错误文件并弹窗
+├── launcher.c                          # exe 启动器源码（只调用 python\pythonw.exe main.py，失败弹窗）
+├── 文档评估系统.exe                     # 编译产物（约 19KB）
+├── requirements.txt                    # 核心依赖版本留档（重打包用，运行时不读取）
+├── requirements-ui.txt                 # 界面依赖版本留档（重打包用，运行时不读取）
 ├── prompts/
 │   └── evaluation_prompt.md            # 大模型提示词留档
 └── docs/

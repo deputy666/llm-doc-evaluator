@@ -1,6 +1,8 @@
-# 大模型生成文档评估系统 - 依赖清单
+# 大模型生成文档评估系统 - 核心依赖清单（固定版本，与已验证的 .venv 一致）
 # 安装：pip install -r requirements.txt
 
-python-docx>=1.1    # DOCX 文档解析
-pypdf>=4.0          # PDF 文档解析
-fonttools>=4.38     # 解析 PDF 内嵌 CFF/Type1 字体（消除 pypdf 告警并改善文本提取）
+fonttools==4.69.1   # PDF 内嵌 CFF/Type1 字体解析（消除 pypdf 告警并改善文本提取）
+lxml==6.2.1         # python-docx 依赖（XML 处理）
+pypdf==7.4.2        # PDF 文档解析
+python-docx==1.2.0  # DOCX 文档解析
+typing_extensions==4.16.0  # python-docx 依赖
